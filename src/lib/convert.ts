@@ -34,6 +34,7 @@ export interface ConvertResult {
   title: string
   deviceWidth: number
   deviceHeight: number
+  fit: FitMode
   metadata: { author?: string }
 }
 
@@ -92,10 +93,19 @@ export async function convertEpub(
   const total = parsed.pages.length
   const device = getDevice(settings.deviceId)
   const rtl = resolveReadingDirection(settings.readingDirection, parsed)
-  const pageData: Uint8Array[] = []
+  const pageData: { data: Uint8Array; width: number; height: number }[] = []
   let croppedPages = 0
   let cropFractionSum = 0
   const batchSize = 4
+
+  let coverBytes: Uint8Array | undefined
+  if (parsed.cover.zipName !== parsed.pages[0].zipName) {
+    try {
+      coverBytes = extractImages(parsed.archive, [parsed.cover.zipName])[0]
+    } catch {
+      coverBytes = undefined
+    }
+  }
 
   for (let start = 0; start < total; start += batchSize) {
     checkAbort()
@@ -122,7 +132,7 @@ export async function convertEpub(
         crop: settings.crop,
         cropThreshold: settings.cropThreshold,
       })
-      pageData.push(result.data)
+      pageData.push({ data: result.data, width: result.width, height: result.height })
       if (result.croppedFraction > 0.002) {
         croppedPages++
         cropFractionSum += result.croppedFraction
@@ -153,6 +163,7 @@ export async function convertEpub(
     height: device.height,
     rtl,
     imageMediaType: "image/jpeg",
+    cover: coverBytes,
   })
 
   const blob = new Blob([azw3 as unknown as BlobPart], {
@@ -173,6 +184,7 @@ export async function convertEpub(
     title: parsed.title,
     deviceWidth: device.width,
     deviceHeight: device.height,
+    fit: settings.fit,
     metadata: { author: parsed.author },
   }
 }

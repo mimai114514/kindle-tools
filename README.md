@@ -9,7 +9,8 @@
 - **EPUB → AZW3**：解析 EPUB 的 spine 顺序，提取页面图片并重新封装为独立 KF8 文件。
 - **原生固定版式**：写入 `EXTH 122/123/124/126/127/128/132`、逐页 `viewport` 与零边距 CSS，生成 `book-type: comic` 的全屏漫画，不经过 Calibre。
 - **自动裁白边**：逐页检测内容边界并裁掉扫描留白，阈值可调，支持第一页实时预览。
-- **按设备分辨率适配**：Paperwhite 1/2、Paperwhite 3/4、Paperwhite 5/6、Oasis、Scribe 等预设，支持拉伸填满、裁剪填满、等比留边三种方式。
+- **按设备分辨率适配**：Paperwhite 1/2、Paperwhite 3/4、Paperwhite 5/6、Oasis、Scribe 等预设，支持拉伸填满、裁剪填满、等比留边，以及保持原始比例且不额外填充（每页按自身比例写入 viewport）。
+- **封面支持**：自动识别 EPUB3 `cover-image` / EPUB2 `meta cover` / `guide cover`，支持一键提取封面图片，并写入输出 AZW3 的封面元数据。
 - **其他选项**：灰度输出、JPG 画质、阅读方向（自动 / RTL / LTR）。
 - **端侧转换**：解压、裁边、缩放、编码、封装全部在浏览器内完成，无后端接口。
 - **PWA**：可安装到桌面/主屏幕，首次加载后离线可用。
@@ -52,7 +53,7 @@ npx wrangler deploy
 
 ## 实现说明
 
-- `src/lib/epub.ts`：用 `fflate` 按需解压 EPUB，解析 `container.xml` / OPF / spine，只解压需要的图片页。
+- `src/lib/epub.ts`：用 `fflate` 按需解压 EPUB，解析 `container.xml` / OPF / spine 与封面信息，只解压需要的图片页。
 - `src/lib/image.ts`：Canvas 裁边检测与缩放、灰度、JPEG 编码；裁边按行列内容占比判定，避免孤立页码/噪点阻止裁切。
 - `src/lib/azw3.ts`：纯 TypeScript 的独立 KF8 写入器：PalmDB 容器、PalmDOC 压缩、MOBI/KF8 头、EXTH、FDST/FLIS/FCIS、SKEL/FRAG/NCX 索引、CNCX、TBS trailing bytes 与骨架/片段页面。
 - `src/lib/convert.ts`：批量解压 → 逐页处理 → 封装流程，进度与取消。

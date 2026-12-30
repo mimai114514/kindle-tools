@@ -1,3 +1,9 @@
+export interface Azw3Page {
+  data: Uint8Array
+  width: number
+  height: number
+}
+
 export interface Azw3Options {
   title: string
   author?: string
@@ -5,11 +11,14 @@ export interface Azw3Options {
   description?: string
   language?: string
   identifier?: string
-  pages: Uint8Array[]
+  pages: (Uint8Array | Azw3Page)[]
+  /** Original page resolution stored in EXTH 126 and used for pages without their own size. */
   width: number
   height: number
   rtl: boolean
   imageMediaType?: "image/jpeg" | "image/png" | "image/gif"
+  /** Optional dedicated cover image, appended as an extra resource record. */
+  cover?: Uint8Array
 }
 
 const NULL_INDEX = 0xffffffff
@@ -398,20 +407,36 @@ function buildPdb(name: string, records: Uint8Array[]): Uint8Array {
 }
 
 export function buildAzw3(options: Azw3Options): Uint8Array {
-  const pages = options.pages
-  if (pages.length === 0) throw new Error("至少需要一页图片")
   const width = Math.round(options.width)
   const height = Math.round(options.height)
   if (!(width > 0 && height > 0)) throw new Error("无效的页面尺寸")
+  if (options.pages.length === 0) throw new Error("至少需要一页图片")
 
   const title = (options.title || "Untitled").trim() || "Untitled"
   const language = normalizeLanguage(options.language)
   const mediaType = options.imageMediaType || "image/jpeg"
-  const pageCount = pages.length
+  const normalizedPages: Azw3Page[] = options.pages.map((page) => {
+    if (page instanceof Uint8Array) return { data: page, width, height }
+    const pageWidth = Math.round(page.width)
+    const pageHeight = Math.round(page.height)
+    if (!(pageWidth > 0 && pageHeight > 0)) throw new Error("无效的页面尺寸")
+    return { data: page.data, width: pageWidth, height: pageHeight }
+  })
+  const pageCount = normalizedPages.length
 
-  const css = encodeUtf8(
-    `body{margin:0}img{position:absolute;top:0;left:0;width:${width}px;height:${height}px}`,
-  )
+  // One stylesheet flow per distinct page size; identical pages share a flow.
+  const cssFlowMap = new Map<string, number>()
+  const cssFlows: Uint8Array[] = []
+  const cssFlowFor = (pageWidth: number, pageHeight: number): number => {
+    const cssText = `body{margin:0}img{position:absolute;top:0;left:0;width:${pageWidth}px;height:${pageHeight}px}`
+    let flowIndex = cssFlowMap.get(cssText)
+    if (!flowIndex) {
+      cssFlows.push(encodeUtf8(cssText))
+      flowIndex = cssFlows.length
+      cssFlowMap.set(cssText, flowIndex)
+    }
+    return flowIndex
+  }
 
   const skeletonParts: Uint8Array[] = []
   const skeletonMeta: {
@@ -425,13 +450,15 @@ export function buildAzw3(options: Azw3Options): Uint8Array {
 
   let flowOffset = 0
   for (let i = 0; i < pageCount; i++) {
+    const page = normalizedPages[i]
+    const cssFlow = cssFlowFor(page.width, page.height)
     const bodyAid = `b${base32(i, 4)}`
     const fragAid = `f${base32(i, 4)}`
     const skeleton = encodeUtf8(
-      `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>p${i}</title><meta name="viewport" content="width=${width}, height=${height}"/><link rel="stylesheet" href="kindle:flow:0001?mime=text/css"/></head><body aid="${bodyAid}"></body></html>`,
+      `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>p${i}</title><meta name="viewport" content="width=${page.width}, height=${page.height}"/><link rel="stylesheet" href="kindle:flow:${base32(cssFlow, 4)}?mime=text/css"/></head><body aid="${bodyAid}"></body></html>`,
     )
     const fragment = encodeUtf8(
-      `<div aid="${fragAid}"><img src="kindle:embed:${base32(i + 1, 4)}?mime=${mediaType}" alt="" width="${width}" height="${height}"/></div>`,
+      `<div aid="${fragAid}"><img src="kindle:embed:${base32(i + 1, 4)}?mime=${mediaType}" alt="" width="${page.width}" height="${page.height}"/></div>`,
     )
     const skeletonText = new TextDecoder().decode(skeleton)
     const bodyIndex = skeletonText.indexOf("<body")
@@ -453,8 +480,9 @@ export function buildAzw3(options: Azw3Options): Uint8Array {
 
   const htmlBytes = concat(skeletonParts)
   const textLength = htmlBytes.length
-  const combinedText = concat([htmlBytes, css])
+  const combinedText = concat([htmlBytes, ...cssFlows])
   const flowsLength = combinedText.length
+  const flowCount = 1 + cssFlows.length
 
   const { records: fragCncxRecords, offsets: fragCncxOffsets } = buildCncx(
     skeletonMeta.map((s) => s.selector),
@@ -552,19 +580,29 @@ export function buildAzw3(options: Azw3Options): Uint8Array {
   push(ncxIndex)
 
   const firstImageRecord = nextRecord
-  push(pages)
+  const resourceRecords: Uint8Array[] = normalizedPages.map((page) => page.data)
+  let coverOffset = 0
+  if (options.cover && options.cover.length > 0) {
+    coverOffset = resourceRecords.length
+    resourceRecords.push(options.cover)
+  }
+  const resourceCount = resourceRecords.length
+  push(resourceRecords)
 
   const fdstRecord = nextRecord
-  const fdst = concat([
+  const fdstParts: Uint8Array[] = [
     encodeUtf8("FDST"),
     u32(12),
-    u32(2),
+    u32(flowCount),
     u32(0),
     u32(textLength),
-    u32(textLength),
-    u32(flowsLength),
-  ])
-  push([fdst])
+  ]
+  let cssFlowOffset = textLength
+  for (const flow of cssFlows) {
+    fdstParts.push(u32(cssFlowOffset), u32(cssFlowOffset + flow.length))
+    cssFlowOffset += flow.length
+  }
+  push([concat(fdstParts)])
 
   const flisRecord = nextRecord
   push([
@@ -621,10 +659,10 @@ export function buildAzw3(options: Azw3Options): Uint8Array {
   addText(127, "true")
   addText(128, "true")
   addText(132, "false")
-  addU32(125, pageCount)
-  addText(129, `kindle:embed:${base32(0, 4)}`)
-  addU32(201, 0)
-  addU32(202, 0)
+  addU32(125, resourceCount)
+  addText(129, `kindle:embed:${base32(coverOffset, 4)}`)
+  addU32(201, coverOffset)
+  addU32(202, coverOffset)
   addU32(203, 0)
   addU32(131, 0)
   addU32(204, 201)
@@ -680,7 +718,7 @@ export function buildAzw3(options: Azw3Options): Uint8Array {
   r0.setUint32(176, 0, false)
   r0.setUint32(180, 0, false)
   r0.setUint32(192, fdstRecord, false)
-  r0.setUint32(196, 2, false)
+  r0.setUint32(196, flowCount, false)
   r0.setUint32(200, fcisRecord, false)
   r0.setUint32(204, 1, false)
   r0.setUint32(208, flisRecord, false)

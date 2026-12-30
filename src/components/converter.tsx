@@ -7,6 +7,7 @@ import {
   Download,
   FileText,
   Image as ImageIcon,
+  ImageDown,
   Loader2,
   RefreshCw,
   ShieldCheck,
@@ -44,7 +45,7 @@ import {
   type ReadingDirection,
 } from "@/lib/devices"
 import { extractImages, parseEpub, type ParsedEpub } from "@/lib/epub"
-import { renderPreview } from "@/lib/image"
+import { containDimensions, renderPreview } from "@/lib/image"
 import { cn } from "@/lib/utils"
 
 const DEFAULT_SETTINGS: ConvertSettings = {
@@ -61,6 +62,11 @@ const FIT_OPTIONS: { value: FitMode; label: string; description: string }[] = [
   { value: "stretch", label: "拉伸填满", description: "轻微拉伸画面铺满屏幕，不裁内容，也没有留边（推荐）。" },
   { value: "cover", label: "裁剪填满", description: "等比放大铺满屏幕，超出部分从边缘裁掉。" },
   { value: "contain", label: "等比留边", description: "保持原始比例，空余区域填充黑色。" },
+  {
+    value: "original",
+    label: "保持比例",
+    description: "保持裁切后的原始比例，按设备大小等比缩放，不裁剪也不填充留边；每页按自身比例输出。",
+  },
 ]
 
 const PHASE_LABELS: Record<string, string> = {
@@ -83,6 +89,14 @@ interface PreviewState {
   cropWidth: number
   cropHeight: number
   croppedFraction: number
+  outputWidth: number
+  outputHeight: number
+}
+
+interface CoverAsset {
+  bytes: Uint8Array
+  mime: string
+  url: string
 }
 
 interface ResultState extends ConvertResult {
@@ -100,11 +114,34 @@ function errorMessage(error: unknown): string {
   return "转换失败，请换一个 EPUB 文件再试。"
 }
 
+function coverFilename(title: string, mime: string): string {
+  const base = title
+    .replace(/\.(epub|azw3|mobi)$/i, "")
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_")
+    .replace(/\s+/g, " ")
+    .trim()
+  const ext =
+    mime === "image/png"
+      ? "png"
+      : mime === "image/gif"
+        ? "gif"
+        : mime === "image/webp"
+          ? "webp"
+          : mime === "image/bmp"
+            ? "bmp"
+            : mime === "image/avif"
+              ? "avif"
+              : "jpg"
+  return `${(base || "kindle-comic").slice(0, 80)}-cover.${ext}`
+}
+
 export function Converter() {
   const [file, setFile] = useState<File | null>(null)
   const [parsed, setParsed] = useState<ParsedEpub | null>(null)
   const [firstPage, setFirstPage] = useState<FirstPage | null>(null)
   const [originalUrl, setOriginalUrl] = useState<string | null>(null)
+  const [coverAsset, setCoverAsset] = useState<CoverAsset | null>(null)
+  const [coverSaved, setCoverSaved] = useState(false)
   const [parsing, setParsing] = useState(false)
   const [dragActive, setDragActive] = useState(false)
   const [settings, setSettings] = useState<ConvertSettings>(DEFAULT_SETTINGS)
@@ -121,6 +158,8 @@ export function Converter() {
   const parseReqRef = useRef(0)
   const previewReqRef = useRef(0)
   const originalUrlRef = useRef<string | null>(null)
+  const coverUrlRef = useRef<string | null>(null)
+  const coverSavedTimerRef = useRef<number | null>(null)
   const previewUrlRef = useRef<string | null>(null)
   const resultUrlRef = useRef<string | null>(null)
 
@@ -142,8 +181,10 @@ export function Converter() {
     return () => {
       abortRef.current?.abort()
       revoke(originalUrlRef)
+      revoke(coverUrlRef)
       revoke(previewUrlRef)
       revoke(resultUrlRef)
+      if (coverSavedTimerRef.current) window.clearTimeout(coverSavedTimerRef.current)
     }
   }, [revoke])
 
@@ -153,12 +194,16 @@ export function Converter() {
     parseReqRef.current++
     previewReqRef.current++
     revoke(originalUrlRef)
+    revoke(coverUrlRef)
     revoke(previewUrlRef)
     revoke(resultUrlRef)
+    if (coverSavedTimerRef.current) window.clearTimeout(coverSavedTimerRef.current)
     setFile(null)
     setParsed(null)
     setFirstPage(null)
     setOriginalUrl(null)
+    setCoverAsset(null)
+    setCoverSaved(false)
     setPreview(null)
     setPreviewLoading(false)
     setConverting(false)
@@ -188,14 +233,18 @@ export function Converter() {
       abortRef.current = null
       previewReqRef.current++
       revoke(originalUrlRef)
+      revoke(coverUrlRef)
       revoke(previewUrlRef)
       revoke(resultUrlRef)
+      if (coverSavedTimerRef.current) window.clearTimeout(coverSavedTimerRef.current)
       const requestId = ++parseReqRef.current
 
       setFile(nextFile)
       setParsed(null)
       setFirstPage(null)
       setOriginalUrl(null)
+      setCoverAsset(null)
+      setCoverSaved(false)
       setPreview(null)
       setPreviewLoading(false)
       setProgress(null)
@@ -217,13 +266,26 @@ export function Converter() {
         originalUrlRef.current = original
         setOriginalUrl(original)
         setFirstPage({ bytes: first, mime: parsedEpub.pages[0].mime })
+
+        const coverRef = parsedEpub.cover
+        const coverBytes =
+          coverRef.zipName === parsedEpub.pages[0].zipName
+            ? first
+            : extractImages(parsedEpub.archive, [coverRef.zipName])[0]
+        const coverUrl = URL.createObjectURL(
+          new Blob([coverBytes as unknown as BlobPart], { type: coverRef.mime }),
+        )
+        coverUrlRef.current = coverUrl
+        setCoverAsset({ bytes: coverBytes, mime: coverRef.mime, url: coverUrl })
         setParsed(parsedEpub)
       } catch (err) {
         if (requestId !== parseReqRef.current) return
         setError(errorMessage(err))
         setFile(null)
         revoke(originalUrlRef)
+        revoke(coverUrlRef)
         setOriginalUrl(null)
+        setCoverAsset(null)
       } finally {
         if (requestId === parseReqRef.current) setParsing(false)
       }
@@ -259,6 +321,10 @@ export function Converter() {
         }
         if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current)
         previewUrlRef.current = url
+        const output =
+          settings.fit === "original"
+            ? containDimensions(page.cropRect.width, page.cropRect.height, device.width, device.height)
+            : { width: device.width, height: device.height }
         setPreview({
           url,
           sourceWidth: page.sourceWidth,
@@ -266,6 +332,8 @@ export function Converter() {
           cropWidth: page.cropRect.width,
           cropHeight: page.cropRect.height,
           croppedFraction: page.croppedFraction,
+          outputWidth: output.width,
+          outputHeight: output.height,
         })
         setPreviewLoading(false)
       } catch {
@@ -334,6 +402,23 @@ export function Converter() {
   const handleCancel = () => {
     setCancelling(true)
     abortRef.current?.abort()
+  }
+
+  const handleExtractCover = () => {
+    if (!coverAsset || !parsed) return
+    const url = URL.createObjectURL(
+      new Blob([coverAsset.bytes as unknown as BlobPart], { type: coverAsset.mime }),
+    )
+    const link = document.createElement("a")
+    link.href = url
+    link.download = coverFilename(parsed.title, coverAsset.mime)
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500)
+    setCoverSaved(true)
+    if (coverSavedTimerRef.current) window.clearTimeout(coverSavedTimerRef.current)
+    coverSavedTimerRef.current = window.setTimeout(() => setCoverSaved(false), 2400)
   }
 
   const openPicker = () => {
@@ -508,6 +593,39 @@ export function Converter() {
                     </Button>
                   </div>
                 </div>
+                <div className="mt-3 flex items-center justify-between gap-3 border-t border-dashed border-foreground/15 pt-3">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    {coverAsset && (
+                      <img
+                        src={coverAsset.url}
+                        alt="EPUB 封面"
+                        className="h-10 w-8 shrink-0 border border-foreground/20 bg-white object-cover"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium">封面已识别</p>
+                      <p className="truncate text-[11px] text-muted-foreground" title={parsed.cover.path}>
+                        {parsed.cover.zipName === parsed.pages[0].zipName
+                          ? "使用第 1 页作为封面"
+                          : parsed.cover.path.split("/").pop()}
+                      </p>
+                    </div>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={handleExtractCover}
+                    disabled={!coverAsset || converting}
+                    className="shrink-0 gap-1.5"
+                  >
+                    {coverSaved ? (
+                      <Check className="h-3.5 w-3.5" />
+                    ) : (
+                      <ImageDown className="h-3.5 w-3.5" />
+                    )}
+                    {coverSaved ? "已提取" : "提取封面"}
+                  </Button>
+                </div>
               </div>
             )}
 
@@ -596,9 +714,13 @@ export function Converter() {
                   value={settings.fit}
                   onValueChange={(value) => updateSettings("fit", value as FitMode)}
                 >
-                  <TabsList className="grid h-10 w-full grid-cols-3">
+                  <TabsList className="grid h-10 w-full grid-cols-4">
                     {FIT_OPTIONS.map((option) => (
-                      <TabsTrigger key={option.value} value={option.value} className="text-xs sm:text-sm">
+                      <TabsTrigger
+                        key={option.value}
+                        value={option.value}
+                        className="px-1 text-[11px] sm:px-3 sm:text-xs"
+                      >
                         {option.label}
                       </TabsTrigger>
                     ))}
@@ -751,7 +873,9 @@ export function Converter() {
                     <figcaption className="mb-1.5 flex items-center justify-between font-mono text-[10px] uppercase tracking-[0.1em] text-muted-foreground">
                       <span>输出</span>
                       <span>
-                        {device.width}×{device.height}
+                        {preview
+                          ? `${preview.outputWidth}×${preview.outputHeight}`
+                          : `${device.width}×${device.height}`}
                       </span>
                     </figcaption>
                     <div className="relative flex h-[220px] items-center justify-center overflow-hidden rounded-md border border-foreground/15 bg-[#e9e9e9] p-2 sm:h-[280px]">
@@ -776,7 +900,7 @@ export function Converter() {
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
                   <span>
                     {preview
-                      ? `源图 ${preview.sourceWidth}×${preview.sourceHeight} → 裁切 ${preview.cropWidth}×${preview.cropHeight} → 输出 ${device.width}×${device.height}`
+                      ? `源图 ${preview.sourceWidth}×${preview.sourceHeight} → 裁切 ${preview.cropWidth}×${preview.cropHeight} → 输出 ${preview.outputWidth}×${preview.outputHeight}`
                       : `目标 ${device.width}×${device.height} · 正在生成预览`}
                   </span>
                   <span className="hidden sm:inline">仅预览第 1 页</span>
@@ -845,7 +969,9 @@ export function Converter() {
                       <div className="mt-2 flex flex-wrap gap-1.5">
                         <Badge variant="outline">固定版式 KF8</Badge>
                         <Badge variant="outline">
-                          {result.deviceWidth}×{result.deviceHeight}
+                          {result.fit === "original"
+                            ? `原始比例 ≤${result.deviceWidth}×${result.deviceHeight}`
+                            : `${result.deviceWidth}×${result.deviceHeight}`}
                         </Badge>
                         <Badge variant="outline">{result.rtl ? "RTL 从右到左" : "LTR 从左到右"}</Badge>
                         {result.croppedPages > 0 && (
@@ -883,7 +1009,11 @@ export function Converter() {
                     <span className="text-muted-foreground">输出文件</span>
                     <span className="font-mono text-[11px] tabular-nums">
                       {parsed
-                        ? `${device.width}×${device.height} · ${autoRtl ? "RTL" : "LTR"} · ${parsed.pages.length} 页`
+                        ? `${
+                            settings.fit === "original"
+                              ? `原始比例 ≤${device.width}×${device.height}`
+                              : `${device.width}×${device.height}`
+                          } · ${autoRtl ? "RTL" : "LTR"} · ${parsed.pages.length} 页`
                         : "AZW3 · 固定版式"}
                     </span>
                   </div>

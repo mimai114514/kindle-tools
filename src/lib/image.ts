@@ -7,6 +7,19 @@ export interface CropRect {
   height: number
 }
 
+export function containDimensions(
+  sourceWidth: number,
+  sourceHeight: number,
+  maxWidth: number,
+  maxHeight: number,
+): { width: number; height: number } {
+  const scale = Math.min(maxWidth / sourceWidth, maxHeight / sourceHeight)
+  return {
+    width: Math.max(1, Math.round(sourceWidth * scale)),
+    height: Math.max(1, Math.round(sourceHeight * scale)),
+  }
+}
+
 export interface ProcessOptions {
   width: number
   height: number
@@ -194,8 +207,17 @@ export async function processPage(
     const croppedFraction =
       1 - (cropRect.width * cropRect.height) / (sourceWidth * sourceHeight)
 
-    const width = Math.max(1, Math.round(options.width))
-    const height = Math.max(1, Math.round(options.height))
+    const targetWidth = Math.max(1, Math.round(options.width))
+    const targetHeight = Math.max(1, Math.round(options.height))
+    const sw = cropRect.width
+    const sh = cropRect.height
+    let width = targetWidth
+    let height = targetHeight
+    if (options.fit === "original") {
+      const fitted = containDimensions(sw, sh, targetWidth, targetHeight)
+      width = fitted.width
+      height = fitted.height
+    }
     const canvas = document.createElement("canvas")
     canvas.width = width
     canvas.height = height
@@ -207,13 +229,11 @@ export async function processPage(
     ctx.imageSmoothingEnabled = true
     ctx.imageSmoothingQuality = "high"
 
-    const sw = cropRect.width
-    const sh = cropRect.height
     let dx = 0
     let dy = 0
     let dw = width
     let dh = height
-    if (options.fit === "stretch") {
+    if (options.fit === "stretch" || options.fit === "original") {
       dw = width
       dh = height
     } else if (options.fit === "cover") {
@@ -274,6 +294,8 @@ export async function renderPreview(
   options: ProcessOptions,
   previewHeight = 560,
 ): Promise<{ url: string; page: ProcessedPage }> {
+  // For "original", fitting the same aspect-ratio box yields the same
+  // proportions as the full-resolution output, just smaller.
   const previewWidth = Math.max(1, Math.round((previewHeight * options.width) / options.height))
   const page = await processPage(bytes, mime, {
     ...options,

@@ -22,5 +22,5 @@ export function getDevice(id: string): DeviceProfile {
   return DEVICES.find((device) => device.id === id) ?? DEVICES[0]
 }
 
-export type FitMode = "stretch" | "cover" | "contain"
+export type FitMode = "stretch" | "cover" | "contain" | "original"
 export type ReadingDirection = "auto" | "rtl" | "ltr"

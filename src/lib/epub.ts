@@ -15,6 +15,7 @@ export interface ParsedEpub {
   identifier?: string
   rtlDetected: boolean
   pages: EpubPageRef[]
+  cover: EpubPageRef
   archive: Uint8Array
   allImageCount: number
 }
@@ -214,6 +215,33 @@ export function parseEpub(archive: Uint8Array): ParsedEpub {
     orderedImageZips.push(zipName)
   }
 
+  const docImagePaths = (docHref: string, docBytes: Uint8Array, mediaType: string): string[] => {
+    const text = readText(docBytes)
+    // Fast path for the common single-image page, avoiding a full DOM parse.
+    const quickMatches = Array.from(
+      text.matchAll(/<(?:img|image)\b[^>]*?\b(?:src|xlink:href|href)\s*=\s*["']([^"']+)["']/gi),
+    ).map((m) => m[1])
+    let raws = quickMatches
+    if (raws.length === 0) {
+      const doc = parseXmlLabel(
+        text,
+        mediaType.includes("svg") ? "image/svg+xml" : "application/xhtml+xml",
+      )
+      const imageEls = elementsByLocalName(doc, "img").concat(elementsByLocalName(doc, "image"))
+      raws = imageEls.map(
+        (el) =>
+          el.getAttribute("src") ||
+          el.getAttribute("xlink:href") ||
+          el.getAttribute("href") ||
+          el.getAttributeNS("http://www.w3.org/1999/xlink", "href") ||
+          "",
+      )
+    }
+    return raws
+      .filter((raw) => raw && !/^(https?:|data:)/i.test(raw))
+      .map((raw) => resolvePath(docHref, raw))
+  }
+
   const spineItems = spineEl ? elementsByLocalName(spineEl, "itemref") : []
   for (const itemref of spineItems) {
     const idref = itemref.getAttribute("idref")
@@ -236,30 +264,7 @@ export function parseEpub(archive: Uint8Array): ParsedEpub {
     if (item.href.toLowerCase().endsWith(".ncx")) continue
     const docBytes = readEntry(item.href)
     if (!docBytes) continue
-    const text = readText(docBytes)
-    // Fast path for the common single-image page, avoiding a full DOM parse.
-    const quickMatches = Array.from(
-      text.matchAll(/<(?:img|image)\b[^>]*?\b(?:src|xlink:href|href)\s*=\s*["']([^"']+)["']/gi),
-    ).map((m) => m[1])
-    if (quickMatches.length > 0) {
-      for (const raw of quickMatches) {
-        if (/^(https?:|data:)/i.test(raw)) continue
-        addImage(resolvePath(item.href, raw))
-      }
-      continue
-    }
-    const doc = parseXmlLabel(text, mediaType.includes("svg") ? "image/svg+xml" : "application/xhtml+xml")
-    const imageEls = elementsByLocalName(doc, "img").concat(elementsByLocalName(doc, "image"))
-    for (const el of imageEls) {
-      const raw =
-        el.getAttribute("src") ||
-        el.getAttribute("xlink:href") ||
-        el.getAttribute("href") ||
-        el.getAttributeNS("http://www.w3.org/1999/xlink", "href") ||
-        ""
-      if (!raw || /^(https?:|data:)/i.test(raw)) continue
-      addImage(resolvePath(item.href, raw))
-    }
+    for (const path of docImagePaths(item.href, docBytes, mediaType)) addImage(path)
   }
 
   // Fallback: manifest images, then any image in the archive, naturally sorted.
@@ -281,11 +286,54 @@ export function parseEpub(archive: Uint8Array): ParsedEpub {
     throw new Error("这个 EPUB 里没有找到漫画图片。它可能是纯文字书，或图片使用了不支持的格式。")
   }
 
+  // Locate the book cover: EPUB3 cover-image property, EPUB2 meta cover, then guide.
+  const coverCandidates: string[] = []
+  const addCoverCandidate = (href: string) => {
+    if (!href) return
+    if (IMAGE_EXT_RE.test(href)) {
+      coverCandidates.push(href)
+      return
+    }
+    const bytes = readEntry(href)
+    if (!bytes) return
+    const mediaType = href.toLowerCase().endsWith(".svg") ? "image/svg+xml" : "application/xhtml+xml"
+    coverCandidates.push(...docImagePaths(href, bytes, mediaType))
+  }
+  for (const item of manifest.values()) {
+    if (item.properties.split(/\s+/).includes("cover-image")) addCoverCandidate(item.href)
+  }
+  for (const meta of elementsByLocalName(opfDoc, "meta")) {
+    if ((meta.getAttribute("name") || "").toLowerCase() !== "cover") continue
+    const content = meta.getAttribute("content") || ""
+    const item = manifest.get(content)
+    if (item) addCoverCandidate(item.href)
+    else if (content) addCoverCandidate(resolveOpfHref(content))
+  }
+  for (const ref of elementsByLocalName(opfDoc, "reference")) {
+    if ((ref.getAttribute("type") || "").toLowerCase() !== "cover") continue
+    const href = ref.getAttribute("href")
+    if (href) addCoverCandidate(resolveOpfHref(href))
+  }
+  let coverZipName: string | undefined
+  for (const candidate of coverCandidates) {
+    const zipName = findImageZipName(candidate)
+    if (zipName) {
+      coverZipName = zipName
+      break
+    }
+  }
+  if (!coverZipName) coverZipName = orderedImageZips[0]
+
   const pages: EpubPageRef[] = orderedImageZips.map((zipName) => ({
     path: normalizePath(zipName),
     zipName,
     mime: mimeFromPath(zipName),
   }))
+  const cover: EpubPageRef = {
+    path: normalizePath(coverZipName),
+    zipName: coverZipName,
+    mime: mimeFromPath(coverZipName),
+  }
 
   return {
     title: title || "未命名漫画",
@@ -296,6 +344,7 @@ export function parseEpub(archive: Uint8Array): ParsedEpub {
     identifier,
     rtlDetected,
     pages,
+    cover,
     archive,
     allImageCount: allImageNames.length,
   }
