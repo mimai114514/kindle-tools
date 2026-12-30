@@ -32,7 +32,7 @@ npm run preview
 npm run test:azw3
 ```
 
-`test:azw3` 会用 `/tmp/azw3test/page{0,1,2}.jpg` 生成一个测试 AZW3，可以用 calibre 的 `ebook-meta`、`ebook-convert` 或 KindleUnpack 验证。
+`test:azw3` 会用 `scripts/fixtures/` 中的示例页面生成 `test-output.azw3`，可以用 calibre 的 `ebook-meta`、`ebook-convert` 或 KindleUnpack 验证。
 
 ## 部署
 
