@@ -1,0 +1,68 @@
+# Kindle Tools · 漫画 EPUB → AZW3
+
+一个为 Kindle 准备的漫画转换工具网站：把漫画 EPUB 转成 **AZW3（KF8 固定版式）**，自动裁掉扫描白边，并按设备分辨率铺满屏幕。所有转换都在浏览器端完成，文件不会上传。
+
+线上地址：<https://kindle-tools.spaceofinfinity.top>
+
+## 功能
+
+- **EPUB → AZW3**：解析 EPUB 的 spine 顺序，提取页面图片并重新封装为独立 KF8 文件。
+- **原生固定版式**：写入 `EXTH 122/123/124/126/127/128/132`、逐页 `viewport` 与零边距 CSS，生成 `book-type: comic` 的全屏漫画，不经过 Calibre。
+- **自动裁白边**：逐页检测内容边界并裁掉扫描留白，阈值可调，支持第一页实时预览。
+- **按设备分辨率适配**：Paperwhite 1/2、Paperwhite 3/4、Paperwhite 5/6、Oasis、Scribe 等预设，支持拉伸填满、裁剪填满、等比留边三种方式。
+- **其他选项**：灰度输出、JPG 画质、阅读方向（自动 / RTL / LTR）。
+- **端侧转换**：解压、裁边、缩放、编码、封装全部在浏览器内完成，无后端接口。
+- **PWA**：可安装到桌面/主屏幕，首次加载后离线可用。
+
+## 为什么没有白边？
+
+漫画在 Kindle 上出现白边通常来自三处，本项目分别处理：
+
+1. **缺少固定版式标签**：普通 AZW3 会被当纯文字书处理并强制加页边距。这里直接写入 KF8 固定版式元数据与每页 viewport，解锁原生全屏。
+2. **扫描原图自带白边**：逐页检测内容边界后裁剪。
+3. **画面比例与屏幕不一致**：按目标 Kindle 的物理分辨率重新采样并铺满屏幕。
+
+## 本地开发
+
+```bash
+npm install
+npm run dev      # http://localhost:5173
+npm run build    # 产物输出到 dist/
+npm run preview
+npm run test:azw3
+```
+
+`test:azw3` 会用 `/tmp/azw3test/page{0,1,2}.jpg` 生成一个测试 AZW3，可以用 calibre 的 `ebook-meta`、`ebook-convert` 或 KindleUnpack 验证。
+
+## 部署
+
+站点以 Cloudflare Workers Static Assets 部署到 `kindle-tools.spaceofinfinity.top`（配置见 `wrangler.toml`）。
+
+```bash
+npm run build
+npx wrangler deploy
+```
+
+推送 `main` 后由 GitHub Actions（`.github/workflows/deploy.yml`）自动构建并部署；需要在仓库 Secrets 中配置：
+
+- `CLOUDFLARE_API_TOKEN`：具有 Workers Scripts 编辑权限的 API Token
+- `CLOUDFLARE_ACCOUNT_ID`
+
+未配置时工作流会跳过部署并给出警告，不影响构建与测试。
+
+## 实现说明
+
+- `src/lib/epub.ts`：用 `fflate` 按需解压 EPUB，解析 `container.xml` / OPF / spine，只解压需要的图片页。
+- `src/lib/image.ts`：Canvas 裁边检测与缩放、灰度、JPEG 编码；裁边按行列内容占比判定，避免孤立页码/噪点阻止裁切。
+- `src/lib/azw3.ts`：纯 TypeScript 的独立 KF8 写入器：PalmDB 容器、PalmDOC 压缩、MOBI/KF8 头、EXTH、FDST/FLIS/FCIS、SKEL/FRAG/NCX 索引、CNCX、TBS trailing bytes 与骨架/片段页面。
+- `src/lib/convert.ts`：批量解压 → 逐页处理 → 封装流程，进度与取消。
+- 结果已用 calibre、KindleUnpack 与 foliate-js 交叉验证可解析并识别为固定版式。
+
+## 限制
+
+- 仅支持无 DRM 的 **图像页** EPUB 漫画；纯文字书不会转换。
+- 暂不支持 CBZ / PDF / KFX。
+
+## License
+
+MIT

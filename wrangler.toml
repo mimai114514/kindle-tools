@@ -1,0 +1,17 @@
+name = "kindle-tools"
+compatibility_date = "2026-12-01"
+account_id = "61e97b5b72cb7cfbb3a33f1d236351ad"
+workers_dev = false
+preview_urls = false
+
+routes = [
+  { pattern = "kindle-tools.spaceofinfinity.top", custom_domain = true }
+]
+
+[assets]
+directory = "./dist"
+not_found_handling = "single-page-application"
+html_handling = "auto-trailing-slash"
+
+[observability]
+enabled = true
