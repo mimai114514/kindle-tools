@@ -47,6 +47,7 @@ import {
 } from "@/lib/devices"
 import { extractImages, parseEpub, type ParsedEpub } from "@/lib/epub"
 import { containDimensions, renderPreview } from "@/lib/image"
+import { getWorkerConcurrency } from "@/lib/worker-pool"
 import { cn } from "@/lib/utils"
 
 const DEFAULT_SETTINGS: ConvertSettings = {
@@ -205,6 +206,7 @@ export function Converter() {
   const urlsRef = useRef<Set<string>>(new Set())
 
   const device = useMemo(() => getDevice(settings.deviceId), [settings.deviceId])
+  const threadCount = useMemo(() => getWorkerConcurrency(), [])
   const selected = useMemo(
     () => items.find((item) => item.id === selectedId) ?? null,
     [items, selectedId],
@@ -1423,7 +1425,9 @@ export function Converter() {
                     <ArrowRight className="h-4 w-4" />
                   </Button>
                   <p className="mt-3 text-center text-[11px] leading-relaxed text-muted-foreground">
-                    端侧转换 · 不上传 · 多本会按队列依次处理
+                    端侧转换 ·{" "}
+                    {threadCount > 1 ? `自动多线程（${threadCount} 线程）` : "单线程"} · 不上传 ·
+                    多本按队列处理
                   </p>
                 </>
               )}

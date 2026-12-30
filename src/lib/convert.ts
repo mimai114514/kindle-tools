@@ -1,7 +1,8 @@
 import { buildAzw3 } from "./azw3"
 import { getDevice, type FitMode, type ReadingDirection } from "./devices"
 import { extractImages, parseEpub, type ParsedEpub } from "./epub"
-import { processPage } from "./image"
+import { processPage, type ProcessedPage } from "./image"
+import { getImagePool } from "./worker-pool"
 
 export interface ConvertSettings {
   deviceId: string
@@ -96,7 +97,10 @@ export async function convertEpub(
   const pageData: { data: Uint8Array; width: number; height: number }[] = []
   let croppedPages = 0
   let cropFractionSum = 0
-  const batchSize = 4
+  const pool = getImagePool()
+  const workers = pool?.size ?? 1
+  const batchSize = Math.max(4, Math.min(8, workers * 2))
+  let completed = 0
 
   let coverBytes: Uint8Array | undefined
   if (parsed.cover.zipName !== parsed.pages[0].zipName) {
@@ -107,6 +111,27 @@ export async function convertEpub(
     }
   }
 
+  const processOptions = {
+    width: device.width,
+    height: device.height,
+    fit: settings.fit,
+    grayscale: settings.grayscale,
+    quality: settings.quality,
+    crop: settings.crop,
+    cropThreshold: settings.cropThreshold,
+  }
+
+  onProgress({
+    phase: "processing",
+    current: 0,
+    total,
+    message:
+      workers > 1
+        ? `正在并行处理页面（${workers} 线程）· 裁白边并适配 ${device.width}×${device.height}`
+        : `正在处理页面 · 裁白边并适配 ${device.width}×${device.height}`,
+  })
+  await yieldToUi()
+
   for (let start = 0; start < total; start += batchSize) {
     checkAbort()
     const batch = parsed.pages.slice(start, start + batchSize)
@@ -114,37 +139,41 @@ export async function convertEpub(
       parsed.archive,
       batch.map((page) => page.zipName),
     )
-    for (let j = 0; j < batch.length; j++) {
-      checkAbort()
-      const index = start + j
-      onProgress({
-        phase: "processing",
-        current: index,
-        total,
-        message: `正在处理第 ${index + 1} / ${total} 页 · 裁白边并适配 ${device.width}×${device.height}`,
-      })
-      const result = await processPage(images[j], batch[j].mime, {
-        width: device.width,
-        height: device.height,
-        fit: settings.fit,
-        grayscale: settings.grayscale,
-        quality: settings.quality,
-        crop: settings.crop,
-        cropThreshold: settings.cropThreshold,
-      })
+    const batchResults = await Promise.all(
+      batch.map(async (page, offset): Promise<ProcessedPage> => {
+        checkAbort()
+        let result: ProcessedPage
+        try {
+          result = pool
+            ? await pool.process(images[offset], page.mime, processOptions)
+            : await processPage(images[offset], page.mime, processOptions)
+        } catch (err) {
+          checkAbort()
+          // A worker may fail on a format the main thread can still decode.
+          result = await processPage(images[offset], page.mime, processOptions)
+        }
+        checkAbort()
+        completed++
+        onProgress({
+          phase: "processing",
+          current: completed,
+          total,
+          message:
+            workers > 1
+              ? `并行处理中（${workers} 线程）· 已完成 ${completed} / ${total} 页`
+              : `正在处理页面 · 已完成 ${completed} / ${total} 页`,
+        })
+        return result
+      }),
+    )
+    for (const result of batchResults) {
       pageData.push({ data: result.data, width: result.width, height: result.height })
       if (result.croppedFraction > 0.002) {
         croppedPages++
         cropFractionSum += result.croppedFraction
       }
-      onProgress({
-        phase: "processing",
-        current: index + 1,
-        total,
-        message: `正在处理第 ${index + 1} / ${total} 页`,
-      })
-      await yieldToUi()
     }
+    await yieldToUi()
   }
 
   checkAbort()

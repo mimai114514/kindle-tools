@@ -14,6 +14,7 @@
 - **封面支持**：自动识别 EPUB3 `cover-image` / EPUB2 `meta cover` / `guide cover`，支持一键提取封面图片，并写入输出 AZW3 的封面元数据。
 - **其他选项**：灰度输出、JPG 画质、阅读方向（自动 / RTL / LTR）。
 - **端侧转换**：解压、裁边、缩放、编码、封装全部在浏览器内完成，无后端接口。
+- **多线程处理**：使用 Web Worker + OffscreenCanvas 线程池并行处理页面（最多 4 线程，逐页裁边/缩放/编码），主线程负责进度与封装；不支持 OffscreenCanvas 的环境自动回退单线程。
 - **PWA**：可安装到桌面/主屏幕，首次加载后离线可用。
 
 ## 为什么没有白边？
@@ -55,7 +56,8 @@ npx wrangler deploy
 ## 实现说明
 
 - `src/lib/epub.ts`：用 `fflate` 按需解压 EPUB，解析 `container.xml` / OPF / spine 与封面信息，只解压需要的图片页。
-- `src/lib/image.ts`：Canvas 裁边检测与缩放、灰度、JPEG 编码；裁边按行列内容占比判定，避免孤立页码/噪点阻止裁切。
+- `src/lib/image.ts`：Canvas/OffscreenCanvas 裁边检测与缩放、灰度、JPEG 编码；裁边按行列内容占比判定，避免孤立页码/噪点阻止裁切。
+- `src/lib/worker-pool.ts` / `image.worker.ts`：浏览器线程池与 Worker 端页面处理，失败时自动回退主线程。
 - `src/lib/azw3.ts`：纯 TypeScript 的独立 KF8 写入器：PalmDB 容器、PalmDOC 压缩、MOBI/KF8 头、EXTH、FDST/FLIS/FCIS、SKEL/FRAG/NCX 索引、CNCX、TBS trailing bytes 与骨架/片段页面。
 - `src/lib/convert.ts`：批量解压 → 逐页处理 → 封装流程，进度与取消。
 - 结果已用 calibre、KindleUnpack 与 foliate-js 交叉验证可解析并识别为固定版式。

@@ -47,6 +47,27 @@ interface LoadedImage {
   release: () => void
 }
 
+type AnyCanvas = HTMLCanvasElement | OffscreenCanvas
+type Any2DContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D
+
+function createCanvas(width: number, height: number): AnyCanvas {
+  if (typeof OffscreenCanvas !== "undefined") return new OffscreenCanvas(width, height)
+  if (typeof document !== "undefined") {
+    const canvas = document.createElement("canvas")
+    canvas.width = width
+    canvas.height = height
+    return canvas
+  }
+  throw new Error("当前环境不支持 Canvas，无法处理图片。")
+}
+
+function get2dContext(
+  canvas: AnyCanvas,
+  options?: CanvasRenderingContext2DSettings,
+): Any2DContext | null {
+  return canvas.getContext("2d", options) as Any2DContext | null
+}
+
 async function loadImage(bytes: Uint8Array, mime: string): Promise<LoadedImage> {
   const blob = new Blob([bytes as unknown as BlobPart], { type: mime })
   if (typeof createImageBitmap === "function") {
@@ -61,6 +82,9 @@ async function loadImage(bytes: Uint8Array, mime: string): Promise<LoadedImage> 
     } catch {
       // Fall through to <img>, which handles a few formats createImageBitmap rejects.
     }
+  }
+  if (typeof document === "undefined" || typeof Image === "undefined") {
+    throw new Error("无法解码页面图片，图片格式可能不受浏览器支持。")
   }
   const url = URL.createObjectURL(blob)
   try {
@@ -92,10 +116,8 @@ export function detectCrop(
   const sw = Math.max(1, Math.round(sourceWidth * scale))
   const sh = Math.max(1, Math.round(sourceHeight * scale))
 
-  const canvas = document.createElement("canvas")
-  canvas.width = sw
-  canvas.height = sh
-  const ctx = canvas.getContext("2d", { willReadFrequently: true })
+  const canvas = createCanvas(sw, sh)
+  const ctx = get2dContext(canvas, { willReadFrequently: true })
   if (!ctx) return full
   ctx.fillStyle = "#ffffff"
   ctx.fillRect(0, 0, sw, sh)
@@ -169,7 +191,7 @@ export function detectCrop(
   return { x: left, y: top, width, height }
 }
 
-function grayscaleInPlace(ctx: CanvasRenderingContext2D, width: number, height: number) {
+function grayscaleInPlace(ctx: Any2DContext, width: number, height: number) {
   const image = ctx.getImageData(0, 0, width, height)
   const data = image.data
   for (let i = 0; i < data.length; i += 4) {
@@ -181,9 +203,12 @@ function grayscaleInPlace(ctx: CanvasRenderingContext2D, width: number, height: 
   ctx.putImageData(image, 0, 0)
 }
 
-function canvasToBlob(canvas: HTMLCanvasElement, type: string, quality: number): Promise<Blob> {
+function canvasToBlob(canvas: AnyCanvas, type: string, quality: number): Promise<Blob> {
+  if (typeof OffscreenCanvas !== "undefined" && canvas instanceof OffscreenCanvas) {
+    return canvas.convertToBlob({ type, quality })
+  }
   return new Promise((resolve, reject) => {
-    canvas.toBlob(
+    ;(canvas as HTMLCanvasElement).toBlob(
       (blob) => (blob ? resolve(blob) : reject(new Error("无法编码输出图片。"))),
       type,
       quality,
@@ -218,11 +243,9 @@ export async function processPage(
       width = fitted.width
       height = fitted.height
     }
-    const canvas = document.createElement("canvas")
-    canvas.width = width
-    canvas.height = height
-    const ctx = canvas.getContext("2d", { alpha: false })
-    if (!ctx) throw new Error("浏览器不支持 Canvas 2D，无法处理图片。")
+    const canvas = createCanvas(width, height)
+    const ctx = get2dContext(canvas, { alpha: false })
+    if (!ctx) throw new Error("当前环境不支持 Canvas 2D，无法处理图片。")
 
     ctx.fillStyle = options.fit === "contain" ? "#000000" : "#ffffff"
     ctx.fillRect(0, 0, width, height)
