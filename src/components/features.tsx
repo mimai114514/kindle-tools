@@ -22,7 +22,7 @@ const FEATURES = [
 ] as const
 
 const NOTES = [
-  "支持无 DRM 的 EPUB 漫画（图像页）。加密或 DRM 文件无法转换。",
+  "支持无 DRM 的 EPUB 漫画（图像页），可一次导入多本批量转换并打包下载 ZIP。",
   "会自动识别 EPUB 封面，可一键提取为图片，并写入输出 AZW3 的封面信息。",
   "生成后把 .azw3 通过 USB 复制到 Kindle 的 documents 文件夹即可。",
   "首次打开后即可离线使用；转换大文件时请让页面保持在前台。",
