@@ -45,10 +45,10 @@ npx wrangler deploy
 
 推送 `main` 后由 GitHub Actions（`.github/workflows/deploy.yml`）自动构建并部署；需要在仓库 Secrets 中配置：
 
-- `CLOUDFLARE_API_TOKEN`：具有 Workers Scripts 编辑权限的 API Token
-- `CLOUDFLARE_ACCOUNT_ID`
+- `CLOUDFLARE_API_TOKEN`：具有 Workers Scripts 编辑权限的 API Token（必需）
+- `CLOUDFLARE_ACCOUNT_ID`：账号 ID（可选，默认使用 `wrangler.toml` 中的账号）
 
-未配置时工作流会跳过部署并给出警告，不影响构建与测试。
+未配置 `CLOUDFLARE_API_TOKEN` 时工作流会跳过部署并给出警告，不影响构建与测试。当前环境已通过 `wrangler deploy` 完成首次部署。
 
 ## 实现说明
 
