@@ -314,7 +314,7 @@ function buildTbsEntry(entry: { start: number; length: number }, recordStart: nu
   if (!(entry.start < recordEnd && entry.start + entry.length > recordStart)) return null
   const startOffset = entry.start - recordStart
   const lengthOffset = startOffset + entry.length
-  const spans = startOffset < 0 ? lengthOffset > recordLength : lengthOffset > recordLength && startOffset >= 0
+  const spans = startOffset < 0 && lengthOffset > recordLength
   // Only one flat NCX entry exists. Extra flag 0b0010 carries the TBS type (8).
   const flags = 0b0010 | (spans ? 0b0001 : 0)
   // encode_fvwi(0, flags, flag_size=3) -> encint(flags), then encint(tbs_type)
