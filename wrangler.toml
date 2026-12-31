@@ -1,4 +1,5 @@
 name = "kindle-tools"
+main = "worker/index.js"
 compatibility_date = "2026-12-01"
 account_id = "61e97b5b72cb7cfbb3a33f1d236351ad"
 workers_dev = false
@@ -10,8 +11,18 @@ routes = [
 
 [assets]
 directory = "./dist"
+binding = "ASSETS"
 not_found_handling = "single-page-application"
 html_handling = "auto-trailing-slash"
+run_worker_first = ["/api/*", "/pull", "/pull/*"]
+
+[[durable_objects.bindings]]
+name = "TRANSFER"
+class_name = "TransferRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["TransferRoom"]
 
 [observability]
 enabled = true
