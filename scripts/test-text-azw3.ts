@@ -28,7 +28,7 @@ const ch2 = `<?xml version="1.0" encoding="UTF-8"?>
 ${Array.from({ length: 80 }, (_, i) => `<p>第 ${i + 1} 段填充文字，用于跨文本记录验证。</p>`).join("\n")}
 <h3 id="sub">小节标题</h3><p>第二段中文内容。</p></body></html>`
 
-const css = `body { font-family: serif; } p { margin: 0.5em 0; } .hero { background-image: url(../images/pic.jpg); }`
+const css = `html { font-size: 62.5%; } body { font-family: serif; font-size: 14px; line-height: 30px; } p { font-size: 14px; line-height: 2; margin: 0.5em 0; } .footnote { font-size: 12px; line-height: 1.8; } .hero { background-image: url(../images/pic.jpg); }`
 
 const archive = zipSync({
   "mimetype": new TextEncoder().encode("application/epub+zip"),

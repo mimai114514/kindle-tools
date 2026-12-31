@@ -162,6 +162,164 @@ function collectAnchorPositions(fragment: string): Map<string, number> {
   return anchors
 }
 
+
+const MAX_LINE_HEIGHT = 1.5
+
+const ABSOLUTE_UNITS_PX: Record<string, number> = {
+  px: 1,
+  pt: 96 / 72,
+  pc: 16,
+  in: 96,
+  cm: 96 / 2.54,
+  mm: 96 / 25.4,
+  q: 96 / 25.4 / 4,
+}
+
+function parseAbsolutePx(raw: string): number | undefined {
+  const match = /^([+-]?(?:\d+\.?\d*|\.\d+))\s*(px|pt|pc|in|cm|mm|q)$/i.exec(raw.trim())
+  if (!match) return undefined
+  const value = Number(match[1])
+  if (!Number.isFinite(value)) return undefined
+  return value * ABSOLUTE_UNITS_PX[match[2].toLowerCase()]
+}
+
+function roundedCssNumber(value: number): string {
+  return String(Number(value.toFixed(3)))
+}
+
+function clampLineHeight(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return value
+  return Math.min(MAX_LINE_HEIGHT, Math.max(1, value))
+}
+
+function selectorPriority(selector: string): number {
+  let priority = 1
+  for (const rawPart of selector.split(",")) {
+    const part = rawPart.trim().toLowerCase()
+    if (!part) continue
+    if (/^(?:html|body)\b/.test(part) && !/^(?:html|body)[.#]/.test(part)) {
+      priority = Math.max(priority, 60)
+    } else if (/^p\b/.test(part) && !/^p[.#]/.test(part)) {
+      priority = Math.max(priority, 80)
+    } else if (/^(?:html|body|p|div|span|li|section|article|blockquote|td)\b/.test(part)) {
+      priority = Math.max(priority, 30)
+    } else {
+      priority = Math.max(priority, 10)
+    }
+  }
+  return priority
+}
+
+function detectBaseFontPx(texts: string[]): number {
+  const candidates: { value: number; priority: number }[] = []
+  const ruleRe = /([^{}]+)\{([^{}]*)\}/g
+  const declRe = /(?<![\w-])font-size\s*:\s*([^;!}]+)/gi
+  for (const text of texts) {
+    for (const rule of text.matchAll(ruleRe)) {
+      const selector = rule[1]
+      const priority = selectorPriority(selector)
+      for (const decl of rule[2].matchAll(declRe)) {
+        const px = parseAbsolutePx(decl[1])
+        if (px !== undefined && px > 0) candidates.push({ value: px, priority })
+      }
+    }
+  }
+  if (candidates.length === 0) {
+    const globalRe = /(?<![\w-])font-size\s*:\s*([^;!}]+)/gi
+    for (const text of texts) {
+      for (const decl of text.matchAll(globalRe)) {
+        const px = parseAbsolutePx(decl[1])
+        if (px !== undefined && px > 0) candidates.push({ value: px, priority: 30 })
+      }
+    }
+  }
+  if (candidates.length === 0) return 16
+  const maxPriority = Math.max(...candidates.map((candidate) => candidate.priority))
+  const preferred = candidates.filter((candidate) => candidate.priority === maxPriority)
+  const counts = new Map<string, { value: number; count: number }>()
+  for (const candidate of preferred) {
+    const key = candidate.value.toFixed(2)
+    const entry = counts.get(key)
+    if (entry) entry.count++
+    else counts.set(key, { value: candidate.value, count: 1 })
+  }
+  let best: { value: number; count: number } | undefined
+  for (const entry of counts.values()) {
+    if (
+      !best ||
+      entry.count > best.count ||
+      (entry.count === best.count && Math.abs(entry.value - 16) < Math.abs(best.value - 16))
+    ) {
+      best = entry
+    }
+  }
+  return best ? best.value : 16
+}
+
+function normalizeDeclarationBlock(block: string, basePx: number, forceRootFontSize: boolean): string {
+  let ruleFontPx = basePx
+  const fontDeclRe = /(?<![\w-])font-size\s*:\s*([^;!}]+)/gi
+  for (const match of block.matchAll(fontDeclRe)) {
+    const raw = match[1].trim()
+    const px = parseAbsolutePx(raw)
+    if (px !== undefined && px > 0) {
+      ruleFontPx = px
+      continue
+    }
+    const rel = /^([+-]?(?:\d+\.?\d*|\.\d+))\s*(em|rem|%)?$/i.exec(raw)
+    if (rel) {
+      const value = Number(rel[1])
+      if (Number.isFinite(value) && value > 0) {
+        const unit = (rel[2] || "").toLowerCase()
+        ruleFontPx = unit === "%" ? (basePx * value) / 100 : basePx * value
+      }
+    }
+  }
+
+  let out = block.replace(
+    /(?<![\w-])font-size\s*:\s*([^;!}]+?)(\s*!important)?(?=;|}|$)/gi,
+    (match, rawValue: string, important = "") => {
+      if (forceRootFontSize) return `font-size:1em${important}`
+      const px = parseAbsolutePx(rawValue)
+      if (px !== undefined && px > 0 && basePx > 0) {
+        return `font-size:${roundedCssNumber(px / basePx)}em${important}`
+      }
+      return match
+    },
+  )
+
+  out = out.replace(
+    /(?<![\w-])line-height\s*:\s*([^;!}]+?)(\s*!important)?(?=;|}|$)/gi,
+    (match, rawValue: string, important = "") => {
+      const value = rawValue.trim().toLowerCase()
+      if (!value || value === "normal") return match
+      let ratio: number | undefined
+      const percent = /^([+-]?(?:\d+\.?\d*|\.\d+))\s*%$/.exec(value)
+      if (percent) {
+        ratio = Number(percent[1]) / 100
+      } else {
+        const absolute = parseAbsolutePx(value)
+        if (absolute !== undefined) {
+          ratio = absolute / (ruleFontPx > 0 ? ruleFontPx : basePx)
+        } else {
+          const unitless = /^([+-]?(?:\d+\.?\d*|\.\d+))\s*(?:em|rem)?$/.exec(value)
+          if (unitless) ratio = Number(unitless[1])
+        }
+      }
+      if (ratio === undefined || !Number.isFinite(ratio) || ratio <= 0) return match
+      return `line-height:${roundedCssNumber(clampLineHeight(ratio))}${important}`
+    },
+  )
+  return out
+}
+
+function normalizeCssTypography(cssText: string, basePx: number): string {
+  return cssText.replace(/([^{}]+)\{([^{}]*)\}/g, (_match, selector: string, block: string) => {
+    const isRoot = /(?:^|,)\s*(?:html|body)\b/i.test(selector)
+    return `${selector}{${normalizeDeclarationBlock(block, basePx, isRoot)}}`
+  })
+}
+
 interface ProcessedChapterState {
   path: string
   skeleton: string
@@ -244,6 +402,25 @@ export function convertTextEpubToAzw3(
   )
   const encoder = new TextEncoder()
   const decoder = new TextDecoder("utf-8")
+  const cssSource = cssItems.map((item) => {
+    const bytes = readPath(item.path)
+    return bytes ? decoder.decode(bytes) : ""
+  })
+  const rawChapters = parsed.documents.map((doc) => {
+    const bytes = readPath(doc.path) || readPath(doc.zipName)
+    if (!bytes) throw new Error(`无法读取 EPUB 章节：${doc.path}`)
+    return { doc, text: decoder.decode(bytes).replace(/^\uFEFF/, "") }
+  })
+  const typographyTexts = [...cssSource]
+  for (const raw of rawChapters) {
+    for (const match of raw.text.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) {
+      typographyTexts.push(match[1])
+    }
+    for (const match of raw.text.matchAll(/style\s*=\s*(["'])([\s\S]*?)\1/gi)) {
+      typographyTexts.push(match[2])
+    }
+  }
+  const baseFontPx = detectBaseFontPx(typographyTexts)
 
   const addFlow = (data: Uint8Array, path?: string): number => {
     flowFiles.push(data)
@@ -310,14 +487,15 @@ export function convertTextEpubToAzw3(
         return `url(${rewritten})`
       },
     )
+    out = out.includes("{")
+      ? normalizeCssTypography(out, baseFontPx)
+      : normalizeDeclarationBlock(out, baseFontPx, false)
     return out
   }
 
-  for (const item of cssItems) {
-    const bytes = readPath(item.path)
-    const cssText = bytes ? decoder.decode(bytes) : ""
-    addFlow(encoder.encode(rewriteCss(cssText, item.path)), item.path)
-  }
+  cssItems.forEach((item, index) => {
+    addFlow(encoder.encode(rewriteCss(cssSource[index], item.path)), item.path)
+  })
   for (const item of svgItems) {
     const bytes = readPath(item.path)
     if (bytes) addFlow(bytes, item.path)
@@ -399,10 +577,9 @@ export function convertTextEpubToAzw3(
 
   const states: ProcessedChapterState[] = []
   for (let index = 0; index < parsed.documents.length; index++) {
-    const doc = parsed.documents[index]
-    const bytes = readPath(doc.path) || readPath(doc.zipName)
-    if (!bytes) throw new Error(`无法读取 EPUB 章节：${doc.path}`)
-    const text = decoder.decode(bytes).replace(/^\uFEFF/, "")
+    const rawChapter = rawChapters[index]
+    const doc = rawChapter.doc
+    const text = rawChapter.text
     const htmlOpenMatch = /<html\b[^>]*>/i.exec(text)
     let htmlTag = htmlOpenMatch ? htmlOpenMatch[0] : "<html>"
     if (!/\bxmlns\s*=/i.test(htmlTag)) {
