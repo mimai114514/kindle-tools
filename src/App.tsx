@@ -44,7 +44,7 @@ export default function App() {
   const path = currentPath()
 
   useEffect(() => {
-    if (path === "/convert") document.title = "漫画转换 · Kindle Tools"
+    if (path === "/convert") document.title = "电子书转换 · Kindle Tools"
     else if (path === "/push") document.title = "传书 · Kindle Tools"
     else document.title = "Kindle Tools · 漫画转换与传书"
   }, [path])
@@ -54,9 +54,9 @@ export default function App() {
     content = (
       <>
         <ToolBar
-          title="漫画转换"
+          title="电子书转换"
           mono="EPUB → AZW3"
-          meta="固定版式 KF8 / 自动裁白边 / 端侧运行"
+          meta="漫画固定版式 / 文字书可重排 / 端侧运行"
         />
         <Converter />
       </>

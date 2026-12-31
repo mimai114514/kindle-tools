@@ -60,12 +60,12 @@ export function SiteHeader({ path }: { path: string }) {
               <WifiOff className="h-3 w-3" />
               离线
             </Badge>
-          ) : (
+          ) : (path === "/convert" || path === "/push") ? (
             <Badge variant="outline" className="hidden gap-1.5 border-foreground/15 sm:inline-flex">
               <ShieldCheck className="h-3 w-3" />
               {path === "/push" ? "临时中转" : "端侧处理"}
             </Badge>
-          )}
+          ) : null}
           {canInstall && (
             <Button variant="outline" size="sm" onClick={install} className="h-7 gap-1.5 px-2.5">
               <Download className="h-3.5 w-3.5" />
