@@ -4,7 +4,6 @@ import {
   AlertCircle,
   ArrowRight,
   Check,
-  Crop,
   Download,
   Image as ImageIcon,
   ImageDown,
@@ -701,737 +700,728 @@ export function Converter() {
   const singleResult = doneCount === 1 ? doneItems[0].result : null
 
   return (
-    <section id="converter" className="container scroll-mt-20">
-      <Card className="animate-fade-up overflow-hidden rounded-lg border-foreground shadow-hard [animation-delay:80ms]">
-        <div className="flex items-center justify-between gap-3 border-b border-foreground bg-background px-5 py-2.5">
-          <span className="font-mono-label text-foreground">01 / CONVERTER</span>
-          <span className="truncate font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
-            LOCAL · PRIVATE · OFFLINE READY
-          </span>
+    <section
+      className="grid items-start gap-4 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1fr)_minmax(0,1.1fr)]"
+      onDragEnter={onDragOver}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
+      <input
+        ref={inputRef}
+        type="file"
+        accept=".epub,application/epub+zip"
+        multiple
+        className="hidden"
+        onChange={(event) => {
+          const selectedFiles = Array.from(event.target.files ?? [])
+          if (selectedFiles.length > 0) void handleFiles(selectedFiles)
+          event.target.value = ""
+        }}
+      />
+
+      {/* 01 / Files */}
+      <Card
+        className={cn(
+          "min-w-0 overflow-hidden rounded-md border-foreground/15 bg-background shadow-none transition-colors",
+          dragActive && "border-foreground ring-1 ring-foreground",
+        )}
+      >
+        <div className="flex items-center justify-between gap-2 border-b border-foreground/10 px-4 py-2.5">
+          <span className="font-mono-label text-foreground">01 / 文件</span>
+          {items.length > 0 ? (
+            <div className="flex items-center gap-0.5">
+              <Badge
+                variant="outline"
+                className="mr-1 border-foreground/15 font-sans text-[11px] normal-case tracking-normal"
+              >
+                {items.length} 本 · {totalQueuePages} 页
+              </Badge>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={openPicker}
+                disabled={importing !== null || converting}
+                className="h-7 gap-1 px-2 text-xs"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                添加
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={clearQueue}
+                disabled={importing !== null || converting}
+                className="h-7 px-2 text-xs"
+              >
+                清空
+              </Button>
+            </div>
+          ) : (
+            <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
+              EPUB · 可多选
+            </span>
+          )}
         </div>
 
-        <div className="grid lg:grid-cols-[1.08fr_0.92fr]">
-          {/* Left: queue + settings */}
-          <div
-            className="min-w-0 p-5 sm:p-6 lg:border-r lg:border-foreground/10"
-            onDragEnter={onDragOver}
-            onDragOver={onDragOver}
-            onDragLeave={onDragLeave}
-            onDrop={onDrop}
-          >
-            <input
-              ref={inputRef}
-              type="file"
-              accept=".epub,application/epub+zip"
-              multiple
-              className="hidden"
-              onChange={(event) => {
-                const selectedFiles = Array.from(event.target.files ?? [])
-                if (selectedFiles.length > 0) void handleFiles(selectedFiles)
-                event.target.value = ""
+        <div className="p-4">
+          {items.length === 0 && !importing && (
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={openPicker}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault()
+                  openPicker()
+                }
               }}
-            />
+              className={cn(
+                "flex cursor-pointer flex-col items-center justify-center rounded-md border border-dashed border-foreground/25 bg-[hsl(0_0%_98.5%)] px-5 py-10 text-center transition-colors hover:border-foreground/60 hover:bg-secondary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+                dragActive && "border-foreground bg-secondary",
+              )}
+            >
+              <span className="flex h-11 w-11 items-center justify-center rounded-full bg-foreground text-background">
+                <Upload className="h-5 w-5" />
+              </span>
+              <p className="mt-3 text-sm font-semibold tracking-tight">
+                {dragActive ? "松开即可导入" : "拖入漫画 EPUB"}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">或点击选择文件 · 支持多选 .epub</p>
+              <p className="mt-3 inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                <ShieldCheck className="h-3.5 w-3.5" />
+                仅在本机浏览器处理，不上传
+              </p>
+            </div>
+          )}
 
-            {items.length === 0 && !importing && (
-              <div
-                role="button"
-                tabIndex={0}
-                onClick={openPicker}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault()
-                    openPicker()
-                  }
-                }}
-                className={cn(
-                  "flex cursor-pointer flex-col items-center justify-center rounded-md border border-dashed border-foreground/40 bg-background px-6 py-11 text-center transition-colors hover:border-foreground hover:bg-secondary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
-                  dragActive && "border-foreground bg-secondary",
-                )}
-              >
-                <span className="flex h-12 w-12 items-center justify-center rounded-full bg-foreground text-background">
-                  <Upload className="h-5 w-5" />
-                </span>
-                <p className="mt-4 text-base font-semibold tracking-tight">
-                  {dragActive ? "松开即可导入 EPUB" : "拖入漫画 EPUB（可多选）"}
+          {items.length === 0 && importing && (
+            <div className="flex items-center gap-3 rounded-md border border-foreground/15 bg-[hsl(0_0%_98.5%)] p-4">
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+              <div className="min-w-0">
+                <p className="text-sm font-medium">
+                  正在解析 {importing.current} / {importing.total}…
                 </p>
-                <p className="mt-1.5 text-sm text-muted-foreground">
-                  或点击选择文件 · 支持一次选择多本 <span className="font-mono text-xs">.epub</span>
-                </p>
-                <p className="mt-4 inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                  文件只会在本机浏览器中处理，不会上传
-                </p>
+                <p className="mt-0.5 truncate text-xs text-muted-foreground">{importing.name}</p>
               </div>
-            )}
+            </div>
+          )}
 
-            {items.length === 0 && importing && (
-              <div className="flex items-center gap-4 rounded-md border border-foreground/20 bg-background p-5">
-                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md bg-foreground text-background">
-                  <Loader2 className="h-5 w-5 animate-spin" />
-                </span>
-                <div className="min-w-0">
-                  <p className="text-sm font-medium">
-                    正在解析 EPUB {importing.current} / {importing.total}…
-                  </p>
-                  <p className="mt-1 truncate text-xs text-muted-foreground">{importing.name}</p>
+          {items.length > 0 && (
+            <>
+              {importing && (
+                <div className="mb-2.5 flex items-center gap-2 rounded-md border border-foreground/15 bg-[hsl(0_0%_98.5%)] px-3 py-2 text-xs">
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                  <span className="shrink-0 font-medium">
+                    解析中 {importing.current}/{importing.total}
+                  </span>
+                  <span className="truncate text-muted-foreground">{importing.name}</span>
                 </div>
-              </div>
-            )}
-
-            {items.length > 0 && (
-              <div
-                className={cn(
-                  "rounded-md transition-shadow",
-                  dragActive && "ring-2 ring-foreground ring-offset-2",
-                )}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span className="font-mono-label text-foreground">FILES</span>
-                    <Badge variant="outline" className="shrink-0">
-                      {items.length} 本 · {totalQueuePages} 页
-                    </Badge>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={openPicker}
-                      disabled={importing !== null || converting}
-                      className="gap-1.5"
+              )}
+              <div className="max-h-[320px] space-y-2 overflow-y-auto pr-0.5 lg:max-h-[520px]">
+                {items.map((item) => {
+                  const isSelected = item.id === selectedId
+                  return (
+                    <div
+                      key={item.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setSelectedId(item.id)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault()
+                          setSelectedId(item.id)
+                        }
+                      }}
+                      className={cn(
+                        "flex cursor-pointer items-center gap-2.5 rounded-md border bg-background p-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
+                        isSelected
+                          ? "border-foreground bg-secondary/50"
+                          : "border-foreground/10 hover:border-foreground/35",
+                      )}
                     >
-                      <Plus className="h-3.5 w-3.5" />
-                      添加
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={clearQueue}
-                      disabled={importing !== null || converting}
-                    >
-                      清空
-                    </Button>
-                  </div>
-                </div>
-
-                {importing && (
-                  <div className="mt-2.5 flex items-center gap-2 rounded-md border border-foreground/15 bg-background px-3 py-2 text-xs">
-                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                    <span className="shrink-0 font-medium">
-                      正在解析 {importing.current}/{importing.total}
-                    </span>
-                    <span className="truncate text-muted-foreground">{importing.name}</span>
-                  </div>
-                )}
-
-                <div className="mt-3 max-h-[268px] space-y-2 overflow-y-auto pr-0.5">
-                  {items.map((item) => {
-                    const isSelected = item.id === selectedId
-                    return (
-                      <div
-                        key={item.id}
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => setSelectedId(item.id)}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter" || event.key === " ") {
-                            event.preventDefault()
-                            setSelectedId(item.id)
-                          }
-                        }}
-                        className={cn(
-                          "flex cursor-pointer items-center gap-3 rounded-md border bg-background p-2.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
-                          isSelected
-                            ? "border-foreground bg-secondary/60"
-                            : "border-foreground/15 hover:border-foreground/40",
-                        )}
-                      >
-                        <img
-                          src={item.cover.url}
-                          alt=""
-                          className="h-12 w-9 shrink-0 border border-foreground/15 bg-white object-cover"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-sm font-medium" title={item.parsed.title}>
-                            {item.parsed.title}
-                          </p>
-                          <p className="truncate text-[11px] text-muted-foreground" title={item.file.name}>
-                            {item.file.name} · {formatBytes(item.size)} · {item.parsed.pages.length} 页
-                          </p>
-                          <div className="mt-1 flex min-w-0 items-center gap-1.5 text-[11px]">
-                            {item.status === "ready" && (
-                              <span className="inline-flex items-center gap-1 text-muted-foreground">
-                                <span className="h-1.5 w-1.5 rounded-full bg-foreground/40" />
-                                待转换
-                              </span>
-                            )}
-                            {item.status === "converting" && (
-                              <span className="inline-flex min-w-0 items-center gap-1.5">
-                                <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
-                                <span className="shrink-0">
-                                  转换中
-                                  {item.progress && item.progress.total > 0
-                                    ? ` ${Math.round(
-                                        (item.progress.current / item.progress.total) * 100,
-                                      )}%`
-                                    : ""}
-                                </span>
-                                {item.progress && item.progress.total > 0 && (
-                                  <span className="font-mono text-[10px] text-muted-foreground">
-                                    {item.progress.current}/{item.progress.total}
-                                  </span>
-                                )}
-                              </span>
-                            )}
-                            {item.status === "done" && item.result && (
-                              <span className="inline-flex items-center gap-1 font-medium">
-                                <Check className="h-3 w-3" />
-                                已完成 · {formatBytes(item.result.size)}
-                              </span>
-                            )}
-                            {item.status === "error" && (
-                              <span
-                                className="inline-flex min-w-0 items-center gap-1 text-muted-foreground"
-                                title={item.error}
-                              >
-                                <AlertCircle className="h-3 w-3 shrink-0" />
-                                <span className="truncate">转换失败：{item.error}</span>
-                              </span>
-                            )}
-                            {item.parsed.rtlDetected && item.status !== "done" && (
-                              <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
-                                RTL
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-0.5">
-                          {item.status === "done" && item.result && (
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              asChild
-                              className="h-8 w-8"
-                              onClick={(event) => event.stopPropagation()}
-                            >
-                              <a
-                                href={item.result.url}
-                                download={item.result.filename}
-                                aria-label={`下载 ${item.result.filename}`}
-                              >
-                                <Download className="h-4 w-4" />
-                              </a>
-                            </Button>
+                      <img
+                        src={item.cover.url}
+                        alt=""
+                        className="h-11 w-8 shrink-0 border border-foreground/10 bg-white object-cover"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[13px] font-medium" title={item.parsed.title}>
+                          {item.parsed.title}
+                        </p>
+                        <p
+                          className="truncate text-[11px] text-muted-foreground"
+                          title={item.file.name}
+                        >
+                          {item.file.name} · {formatBytes(item.size)} · {item.parsed.pages.length} 页
+                        </p>
+                        <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px]">
+                          {item.status === "ready" && (
+                            <span className="inline-flex items-center gap-1 text-muted-foreground">
+                              <span className="h-1.5 w-1.5 rounded-full bg-foreground/40" />
+                              待转换
+                            </span>
                           )}
+                          {item.status === "converting" && (
+                            <span className="inline-flex min-w-0 items-center gap-1.5">
+                              <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                              <span className="shrink-0">
+                                转换中
+                                {item.progress && item.progress.total > 0
+                                  ? ` ${Math.round(
+                                      (item.progress.current / item.progress.total) * 100,
+                                    )}%`
+                                  : ""}
+                              </span>
+                            </span>
+                          )}
+                          {item.status === "done" && item.result && (
+                            <span className="inline-flex items-center gap-1 font-medium">
+                              <Check className="h-3 w-3" />
+                              已完成 · {formatBytes(item.result.size)}
+                            </span>
+                          )}
+                          {item.status === "error" && (
+                            <span
+                              className="inline-flex min-w-0 items-center gap-1 text-muted-foreground"
+                              title={item.error}
+                            >
+                              <AlertCircle className="h-3 w-3 shrink-0" />
+                              <span className="truncate">失败：{item.error}</span>
+                            </span>
+                          )}
+                          {item.parsed.rtlDetected && item.status !== "done" && (
+                            <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                              RTL
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        {item.status === "done" && item.result && (
                           <Button
                             variant="ghost"
                             size="icon"
-                            onClick={(event) => {
-                              event.stopPropagation()
-                              removeItem(item.id)
-                            }}
-                            disabled={converting || importing !== null}
-                            aria-label="移除文件"
-                            className="h-8 w-8"
+                            asChild
+                            className="h-7 w-7"
+                            onClick={(event) => event.stopPropagation()}
                           >
-                            <X className="h-4 w-4" />
+                            <a
+                              href={item.result.url}
+                              download={item.result.filename}
+                              aria-label={`下载 ${item.result.filename}`}
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                            </a>
                           </Button>
-                        </div>
+                        )}
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            removeItem(item.id)
+                          }}
+                          disabled={converting || importing !== null}
+                          aria-label="移除文件"
+                          className="h-7 w-7"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </Button>
                       </div>
-                    )
-                  })}
-                </div>
-                <p className="mt-2 text-[11px] text-muted-foreground">
-                  点击文件切换预览；也可以继续把 EPUB 拖到这里添加。
-                </p>
+                    </div>
+                  )
+                })}
               </div>
-            )}
+              <p className="mt-2.5 text-[11px] text-muted-foreground">
+                点击条目切换预览；可继续拖入 EPUB 添加。
+              </p>
+            </>
+          )}
 
-            {error && (
-              <Alert variant="destructive" className="mt-4">
-                <AlertCircle className="h-4 w-4" />
-                <AlertTitle>无法继续</AlertTitle>
-                <AlertDescription>{error}</AlertDescription>
-              </Alert>
-            )}
+          {error && (
+            <Alert variant="destructive" className="mt-3">
+              <AlertCircle className="h-4 w-4" />
+              <AlertTitle>无法继续</AlertTitle>
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+        </div>
+      </Card>
 
-            <div className="mt-6 flex items-center justify-between border-b border-foreground/10 pb-2">
-              <span className="font-mono-label text-foreground">02 / SETTINGS</span>
-              <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
-                Fixed Layout KF8
-              </span>
+      {/* 02 / Settings */}
+      <Card className="min-w-0 overflow-hidden rounded-md border-foreground/15 bg-background shadow-none">
+        <div className="flex items-center justify-between gap-2 border-b border-foreground/10 px-4 py-2.5">
+          <span className="font-mono-label text-foreground">02 / 设置</span>
+          <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
+            固定版式 KF8
+          </span>
+        </div>
+
+        <div className="space-y-4 p-4">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-1">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="device" className="text-xs">
+                  目标设备
+                </Label>
+                <span className="font-mono text-[10px] text-muted-foreground">
+                  {device.width}×{device.height}
+                </span>
+              </div>
+              <Select
+                value={settings.deviceId}
+                onValueChange={(value) => updateSettings("deviceId", value)}
+                disabled={converting}
+              >
+                <SelectTrigger id="device" aria-label="目标设备" className="h-9">
+                  <SelectValue placeholder="选择 Kindle 型号" />
+                </SelectTrigger>
+                <SelectContent>
+                  {DEVICES.map((item) => (
+                    <SelectItem key={item.id} value={item.id} className="text-[13px]">
+                      {item.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                {device.width}×{device.height} · {device.note}
+              </p>
             </div>
 
-            <div className="mt-4 space-y-5">
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <Label htmlFor="device" className="text-xs">
-                      目标设备
-                    </Label>
-                    <span className="font-mono text-[10px] text-muted-foreground">
-                      {device.width}×{device.height}
-                    </span>
-                  </div>
-                  <Select
-                    value={settings.deviceId}
-                    onValueChange={(value) => updateSettings("deviceId", value)}
-                    disabled={converting}
-                  >
-                    <SelectTrigger id="device" aria-label="目标设备">
-                      <SelectValue placeholder="选择 Kindle 型号" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {DEVICES.map((item) => (
-                        <SelectItem key={item.id} value={item.id} className="text-[13px]">
-                          {item.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <p className="text-[11px] leading-relaxed text-muted-foreground">
-                    {device.width}×{device.height} · {device.note} · 每页按此分辨率输出
-                  </p>
-                </div>
-
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <Label htmlFor="direction" className="text-xs">
-                      阅读方向
-                    </Label>
-                    <span className="font-mono text-[10px] text-muted-foreground">
-                      {autoRtl ? "RTL" : "LTR"}
-                    </span>
-                  </div>
-                  <Select
-                    value={settings.readingDirection}
-                    onValueChange={(value) =>
-                      updateSettings("readingDirection", value as ReadingDirection)
-                    }
-                    disabled={converting}
-                  >
-                    <SelectTrigger id="direction" aria-label="阅读方向">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="auto">自动识别（按 EPUB）</SelectItem>
-                      <SelectItem value="rtl">从右到左（日漫）</SelectItem>
-                      <SelectItem value="ltr">从左到右（欧美）</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <p className="text-[11px] leading-relaxed text-muted-foreground">{readingHint}</p>
-                </div>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="direction" className="text-xs">
+                  阅读方向
+                </Label>
+                <span className="font-mono text-[10px] text-muted-foreground">
+                  {autoRtl ? "RTL" : "LTR"}
+                </span>
               </div>
-
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <Label className="text-xs">适配屏幕</Label>
-                  <span className="font-mono text-[10px] text-muted-foreground">FIT</span>
-                </div>
-                <Tabs
-                  value={settings.fit}
-                  onValueChange={(value) => updateSettings("fit", value as FitMode)}
-                >
-                  <TabsList className="grid h-10 w-full grid-cols-4">
-                    {FIT_OPTIONS.map((option) => (
-                      <TabsTrigger
-                        key={option.value}
-                        value={option.value}
-                        className="px-1 text-[11px] sm:px-3 sm:text-xs"
-                      >
-                        {option.label}
-                      </TabsTrigger>
-                    ))}
-                  </TabsList>
-                </Tabs>
-                <p className="text-[11px] leading-relaxed text-muted-foreground">{fitDescription}</p>
-              </div>
-
-              <div className="rounded-md border border-foreground/15 bg-background p-3.5">
-                <div className="flex items-start justify-between gap-4">
-                  <div className="flex gap-3">
-                    <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-secondary">
-                      <Crop className="h-4 w-4" />
-                    </span>
-                    <div>
-                      <Label htmlFor="crop-toggle" className="text-sm">
-                        自动裁白边
-                      </Label>
-                      <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                        逐页识别内容边界并裁掉扫描白边，避免白边与屏幕留白叠加。
-                      </p>
-                    </div>
-                  </div>
-                  <Switch
-                    id="crop-toggle"
-                    checked={settings.crop}
-                    onCheckedChange={(checked) => updateSettings("crop", checked)}
-                    disabled={converting}
-                    aria-label="自动裁白边"
-                  />
-                </div>
-                {settings.crop && (
-                  <div className="mt-4 border-t border-dashed border-foreground/15 pt-3.5">
-                    <div className="flex items-center justify-between gap-3">
-                      <Label htmlFor="crop-threshold" className="text-xs font-normal text-muted-foreground">
-                        白边阈值
-                      </Label>
-                      <span className="font-mono text-xs tabular-nums">{settings.cropThreshold}</span>
-                    </div>
-                    <Slider
-                      id="crop-threshold"
-                      className="mt-3"
-                      min={225}
-                      max={252}
-                      step={1}
-                      value={[settings.cropThreshold]}
-                      onValueChange={([value]) => updateSettings("cropThreshold", value)}
-                      disabled={converting}
-                      aria-label="白边阈值"
-                    />
-                    <div className="mt-1.5 flex justify-between font-mono text-[10px] text-muted-foreground">
-                      <span>保守 225</span>
-                      <span>数值越高，裁切越激进</span>
-                      <span>252 激进</span>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="flex items-center justify-between gap-3 rounded-md border border-foreground/15 bg-background px-3.5 py-3">
-                  <div>
-                    <Label htmlFor="gray-toggle" className="text-sm">
-                      灰度输出
-                    </Label>
-                    <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                      电子墨水屏更省空间；彩色屏请关闭。
-                    </p>
-                  </div>
-                  <Switch
-                    id="gray-toggle"
-                    checked={settings.grayscale}
-                    onCheckedChange={(checked) => updateSettings("grayscale", checked)}
-                    disabled={converting}
-                    aria-label="灰度输出"
-                  />
-                </div>
-
-                <div className="rounded-md border border-foreground/15 bg-background px-3.5 py-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <Label htmlFor="quality" className="text-sm">
-                      JPG 画质
-                    </Label>
-                    <span className="font-mono text-xs tabular-nums">{settings.quality}</span>
-                  </div>
-                  <Slider
-                    id="quality"
-                    className="mt-3"
-                    min={60}
-                    max={95}
-                    step={1}
-                    value={[settings.quality]}
-                    onValueChange={([value]) => updateSettings("quality", value)}
-                    disabled={converting}
-                    aria-label="JPG 画质"
-                  />
-                  <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
-                    越高越清晰，文件越大。推荐 85。
-                  </p>
-                </div>
-              </div>
+              <Select
+                value={settings.readingDirection}
+                onValueChange={(value) =>
+                  updateSettings("readingDirection", value as ReadingDirection)
+                }
+                disabled={converting}
+              >
+                <SelectTrigger id="direction" aria-label="阅读方向" className="h-9">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="auto">自动识别（按 EPUB）</SelectItem>
+                  <SelectItem value="rtl">从右到左（日漫）</SelectItem>
+                  <SelectItem value="ltr">从左到右（欧美）</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-[11px] leading-relaxed text-muted-foreground">{readingHint}</p>
             </div>
           </div>
 
-          {/* Right: preview + batch action */}
-          <div className="min-w-0 bg-[hsl(0_0%_98.5%)] p-5 sm:p-6">
-            <div className="flex items-center justify-between gap-3">
-              <span className="font-mono-label text-foreground">03 / PREVIEW</span>
-              {cropBadge}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <Label className="text-xs">适配屏幕</Label>
+              <span className="font-mono text-[10px] text-muted-foreground">FIT</span>
             </div>
+            <Tabs
+              value={settings.fit}
+              onValueChange={(value) => updateSettings("fit", value as FitMode)}
+            >
+              <TabsList className="grid h-auto w-full grid-cols-2 gap-1 p-1">
+                {FIT_OPTIONS.map((option) => (
+                  <TabsTrigger
+                    key={option.value}
+                    value={option.value}
+                    className="px-2 py-1.5 text-xs"
+                  >
+                    {option.label}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
+            <p className="text-[11px] leading-relaxed text-muted-foreground">{fitDescription}</p>
+          </div>
 
-            {!selected && !importing && (
-              <div className="mt-4 flex min-h-[280px] flex-col items-center justify-center rounded-md border border-dashed border-foreground/25 bg-background px-6 py-10 text-center">
-                <span className="flex h-11 w-11 items-center justify-center rounded-full border border-foreground/20">
-                  <ImageIcon className="h-5 w-5 text-muted-foreground" />
-                </span>
-                <p className="mt-4 text-sm font-medium">选择 EPUB 后在这里预览</p>
-                <p className="mt-1 max-w-[240px] text-xs leading-relaxed text-muted-foreground">
-                  展示当前所选书的第 1 页裁白边与适配屏幕后的效果，调整参数会实时更新。
+          <div className="rounded-md border border-foreground/10 bg-[hsl(0_0%_98.5%)] p-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <Label htmlFor="crop-toggle" className="text-[13px]">
+                  自动裁白边
+                </Label>
+                <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                  逐页识别内容边界，裁掉扫描留白。
                 </p>
               </div>
-            )}
-
-            {!selected && importing && (
-              <div className="mt-4 flex min-h-[280px] flex-col items-center justify-center rounded-md border border-foreground/15 bg-background">
-                <Loader2 className="h-5 w-5 animate-spin" />
-                <p className="mt-3 text-xs text-muted-foreground">正在读取第一页…</p>
+              <Switch
+                id="crop-toggle"
+                checked={settings.crop}
+                onCheckedChange={(checked) => updateSettings("crop", checked)}
+                disabled={converting}
+                aria-label="自动裁白边"
+              />
+            </div>
+            {settings.crop && (
+              <div className="mt-3 border-t border-dashed border-foreground/10 pt-3">
+                <div className="flex items-center justify-between gap-3">
+                  <Label
+                    htmlFor="crop-threshold"
+                    className="text-[11px] font-normal text-muted-foreground"
+                  >
+                    白边阈值
+                  </Label>
+                  <span className="font-mono text-xs tabular-nums">{settings.cropThreshold}</span>
+                </div>
+                <Slider
+                  id="crop-threshold"
+                  className="mt-3"
+                  min={225}
+                  max={252}
+                  step={1}
+                  value={[settings.cropThreshold]}
+                  onValueChange={([value]) => updateSettings("cropThreshold", value)}
+                  disabled={converting}
+                  aria-label="白边阈值"
+                />
+                <div className="mt-1.5 flex justify-between font-mono text-[10px] text-muted-foreground">
+                  <span>225 保守</span>
+                  <span>252 激进</span>
+                </div>
               </div>
             )}
+          </div>
 
-            {selected && selectedPage && (
-              <>
-                <div className="mt-4 grid grid-cols-2 gap-3">
-                  <figure className="min-w-0">
-                    <figcaption className="mb-1.5 flex items-center justify-between font-mono text-[10px] uppercase tracking-[0.1em] text-muted-foreground">
-                      <span>原始</span>
-                      <span className="hidden sm:inline">EPUB</span>
-                    </figcaption>
-                    <div className="flex h-[220px] items-center justify-center overflow-hidden rounded-md border border-foreground/15 bg-white p-2 sm:h-[280px]">
-                      <img
-                        src={selected.originalUrl}
-                        alt="原始第 1 页"
-                        className="max-h-full max-w-full object-contain"
-                      />
-                    </div>
-                  </figure>
-                  <figure className="min-w-0">
-                    <figcaption className="mb-1.5 flex items-center justify-between font-mono text-[10px] uppercase tracking-[0.1em] text-muted-foreground">
-                      <span>输出</span>
-                      <span>
-                        {activePreview
-                          ? `${activePreview.outputWidth}×${activePreview.outputHeight}`
-                          : `${device.width}×${device.height}`}
-                      </span>
-                    </figcaption>
-                    <div className="relative flex h-[220px] items-center justify-center overflow-hidden rounded-md border border-foreground/15 bg-[#e9e9e9] p-2 sm:h-[280px]">
-                      {activePreview && (
-                        <img
-                          src={activePreview.url}
-                          alt="处理后的第 1 页"
-                          className={cn(
-                            "max-h-full max-w-full border border-foreground/80 bg-white object-contain shadow-sm transition-opacity",
-                            previewLoading && "opacity-50",
-                          )}
-                        />
-                      )}
-                      {(!activePreview || previewLoading) && (
-                        <span className="absolute inset-0 flex items-center justify-center bg-background/40">
-                          <Loader2 className="h-5 w-5 animate-spin" />
-                        </span>
-                      )}
-                    </div>
-                  </figure>
-                </div>
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
-                  <span>
-                    {activePreview
-                      ? `源图 ${activePreview.sourceWidth}×${activePreview.sourceHeight} → 裁切 ${activePreview.cropWidth}×${activePreview.cropHeight} → 输出 ${activePreview.outputWidth}×${activePreview.outputHeight}`
-                      : `目标 ${device.width}×${device.height} · 正在生成预览`}
-                  </span>
-                  <span className="hidden sm:inline">
-                    {selected.parsed.title.length > 16
-                      ? `${selected.parsed.title.slice(0, 16)}…`
-                      : selected.parsed.title}
-                  </span>
-                </div>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-1">
+            <div className="flex items-center justify-between gap-3 rounded-md border border-foreground/10 bg-[hsl(0_0%_98.5%)] px-3 py-2.5">
+              <div>
+                <Label htmlFor="gray-toggle" className="text-[13px]">
+                  灰度输出
+                </Label>
+                <p className="mt-0.5 text-[11px] text-muted-foreground">电子墨水屏更省空间</p>
+              </div>
+              <Switch
+                id="gray-toggle"
+                checked={settings.grayscale}
+                onCheckedChange={(checked) => updateSettings("grayscale", checked)}
+                disabled={converting}
+                aria-label="灰度输出"
+              />
+            </div>
 
-                <div className="mt-3.5 flex items-center justify-between gap-3 rounded-md border border-foreground/15 bg-background p-3">
-                  <div className="flex min-w-0 items-center gap-2.5">
+            <div className="rounded-md border border-foreground/10 bg-[hsl(0_0%_98.5%)] px-3 py-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <Label htmlFor="quality" className="text-[13px]">
+                  JPG 画质
+                </Label>
+                <span className="font-mono text-xs tabular-nums">{settings.quality}</span>
+              </div>
+              <Slider
+                id="quality"
+                className="mt-2.5"
+                min={60}
+                max={95}
+                step={1}
+                value={[settings.quality]}
+                onValueChange={([value]) => updateSettings("quality", value)}
+                disabled={converting}
+                aria-label="JPG 画质"
+              />
+              <p className="mt-1.5 text-[11px] text-muted-foreground">推荐 85，越高文件越大</p>
+            </div>
+          </div>
+        </div>
+      </Card>
+
+      {/* 03 / Preview & output */}
+      <Card className="min-w-0 overflow-hidden rounded-md border-foreground/15 bg-background shadow-none">
+        <div className="flex items-center justify-between gap-3 border-b border-foreground/10 px-4 py-2.5">
+          <span className="font-mono-label text-foreground">03 / 预览与输出</span>
+          {cropBadge ?? (
+            <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
+              PREVIEW
+            </span>
+          )}
+        </div>
+
+        <div className="p-4">
+          {!selected && !importing && (
+            <div className="flex min-h-[220px] flex-col items-center justify-center rounded-md border border-dashed border-foreground/20 bg-[hsl(0_0%_98.5%)] px-5 py-8 text-center">
+              <span className="flex h-10 w-10 items-center justify-center rounded-full border border-foreground/15">
+                <ImageIcon className="h-4 w-4 text-muted-foreground" />
+              </span>
+              <p className="mt-3 text-sm font-medium">导入 EPUB 后在此预览</p>
+              <p className="mt-1 max-w-[230px] text-xs leading-relaxed text-muted-foreground">
+                显示所选书第 1 页的裁边与适配效果，调整参数实时更新。
+              </p>
+            </div>
+          )}
+
+          {!selected && importing && (
+            <div className="flex min-h-[220px] flex-col items-center justify-center rounded-md border border-foreground/10 bg-[hsl(0_0%_98.5%)]">
+              <Loader2 className="h-5 w-5 animate-spin" />
+              <p className="mt-3 text-xs text-muted-foreground">正在读取第一页…</p>
+            </div>
+          )}
+
+          {selected && selectedPage && (
+            <>
+              <div className="grid grid-cols-2 gap-3">
+                <figure className="min-w-0">
+                  <figcaption className="mb-1.5 flex items-center justify-between font-mono text-[10px] uppercase tracking-[0.1em] text-muted-foreground">
+                    <span>原始</span>
+                    <span className="hidden sm:inline">EPUB</span>
+                  </figcaption>
+                  <div className="flex h-[190px] items-center justify-center overflow-hidden rounded-md border border-foreground/10 bg-white p-2 lg:h-[210px]">
                     <img
-                      src={selected.cover.url}
-                      alt="EPUB 封面"
-                      className="h-10 w-8 shrink-0 border border-foreground/20 bg-white object-cover"
+                      src={selected.originalUrl}
+                      alt="原始第 1 页"
+                      className="max-h-full max-w-full object-contain"
                     />
-                    <div className="min-w-0">
-                      <p className="text-xs font-medium">封面已识别</p>
-                      <p
-                        className="truncate text-[11px] text-muted-foreground"
-                        title={selected.parsed.cover.path}
-                      >
-                        {selected.parsed.cover.zipName === selected.parsed.pages[0].zipName
-                          ? "使用第 1 页作为封面"
-                          : selected.parsed.cover.path.split("/").pop()}
-                      </p>
-                    </div>
                   </div>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={handleExtractCover}
-                    disabled={converting}
-                    className="shrink-0 gap-1.5"
-                  >
-                    {coverSavedId === selected.id ? (
-                      <Check className="h-3.5 w-3.5" />
-                    ) : (
-                      <ImageDown className="h-3.5 w-3.5" />
-                    )}
-                    {coverSavedId === selected.id ? "已提取" : "提取封面"}
-                  </Button>
-                </div>
-              </>
-            )}
-
-            {selected?.status === "error" && selected.error && (
-              <Alert variant="destructive" className="mt-4">
-                <AlertCircle className="h-4 w-4" />
-                <AlertTitle>这本转换失败</AlertTitle>
-                <AlertDescription>{selected.error}</AlertDescription>
-              </Alert>
-            )}
-
-            <div className="mt-6 border-t border-foreground/15 pt-5">
-              {converting && batchProgress ? (
-                <div className="rounded-md border border-foreground/20 bg-background p-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="flex items-center gap-2 text-sm font-medium">
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      正在批量转换
+                </figure>
+                <figure className="min-w-0">
+                  <figcaption className="mb-1.5 flex items-center justify-between font-mono text-[10px] uppercase tracking-[0.1em] text-muted-foreground">
+                    <span>输出</span>
+                    <span>
+                      {activePreview
+                        ? `${activePreview.outputWidth}×${activePreview.outputHeight}`
+                        : `${device.width}×${device.height}`}
                     </span>
-                    <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
-                      第 {batchProgress.bookIndex} / {batchProgress.bookCount} 本
-                    </span>
-                  </div>
-                  {batchIndeterminate ? (
-                    <div className="relative mt-4 h-2 w-full overflow-hidden rounded-full bg-secondary">
-                      <div className="absolute inset-y-0 left-0 w-1/4 animate-indeterminate rounded-full bg-primary" />
-                    </div>
-                  ) : (
-                    <Progress className="mt-4" value={batchPercent} />
-                  )}
-                  <div className="mt-2.5 flex items-center justify-between gap-3 text-[11px] text-muted-foreground">
-                    <span className="line-clamp-2">
-                      {batchProgress.message}
-                      {!batchIndeterminate && (
-                        <span className="ml-2 font-mono tabular-nums text-foreground">
-                          {batchPercent}%
-                        </span>
-                      )}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleCancel}
-                      disabled={cancelling}
-                      className="shrink-0 font-medium text-foreground underline underline-offset-2 hover:opacity-70 disabled:opacity-50"
-                    >
-                      {cancelling ? "正在取消…" : "取消"}
-                    </button>
-                  </div>
-                </div>
-              ) : doneCount > 0 ? (
-                <div className="rounded-md border border-foreground bg-background p-4">
-                  <div className="flex items-start gap-3">
-                    <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-foreground text-background">
-                      <Check className="h-4 w-4" />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-semibold">
-                        {items.length === 1
-                          ? "转换完成"
-                          : doneCount === items.length
-                            ? `全部 ${doneCount} 本转换完成`
-                            : `已完成 ${doneCount} / ${items.length} 本`}
-                      </p>
-                      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                        {singleResult
-                          ? `${singleResult.filename} · ${formatBytes(singleResult.size)} · ${singleResult.pages} 页`
-                          : `共 ${doneCount} 本 · 可在左侧队列中单独下载，或打包为 ZIP`}
-                        {failedCount > 0 ? ` · ${failedCount} 本失败` : ""}
-                      </p>
-                      <div className="mt-2 flex flex-wrap gap-1.5">
-                        <Badge variant="outline">固定版式 KF8</Badge>
-                        {doneItems[0].result && (
-                          <Badge variant="outline">
-                            {doneItems[0].result.fit === "original"
-                              ? `原始比例 ≤${doneItems[0].result.deviceWidth}×${doneItems[0].result.deviceHeight}`
-                              : `${doneItems[0].result.deviceWidth}×${doneItems[0].result.deviceHeight}`}
-                          </Badge>
+                  </figcaption>
+                  <div className="relative flex h-[190px] items-center justify-center overflow-hidden rounded-md border border-foreground/10 bg-[#e9e9e9] p-2 lg:h-[210px]">
+                    {activePreview && (
+                      <img
+                        src={activePreview.url}
+                        alt="处理后的第 1 页"
+                        className={cn(
+                          "max-h-full max-w-full border border-foreground/70 bg-white object-contain shadow-sm transition-opacity",
+                          previewLoading && "opacity-50",
                         )}
-                        {(() => {
-                          const totalCropped = doneItems.reduce(
-                            (sum, item) => sum + (item.result?.croppedPages ?? 0),
-                            0,
-                          )
-                          return totalCropped > 0 ? (
-                            <Badge variant="outline">裁白边 {totalCropped} 页</Badge>
-                          ) : null
-                        })()}
-                      </div>
+                      />
+                    )}
+                    {(!activePreview || previewLoading) && (
+                      <span className="absolute inset-0 flex items-center justify-center bg-background/40">
+                        <Loader2 className="h-5 w-5 animate-spin" />
+                      </span>
+                    )}
+                  </div>
+                </figure>
+              </div>
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
+                <span>
+                  {activePreview
+                    ? `源图 ${activePreview.sourceWidth}×${activePreview.sourceHeight} → 裁切 ${activePreview.cropWidth}×${activePreview.cropHeight} → 输出 ${activePreview.outputWidth}×${activePreview.outputHeight}`
+                    : `目标 ${device.width}×${device.height} · 正在生成预览`}
+                </span>
+              </div>
+
+              <div className="mt-3 flex items-center justify-between gap-3 rounded-md border border-foreground/10 bg-[hsl(0_0%_98.5%)] p-2.5">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <img
+                    src={selected.cover.url}
+                    alt="EPUB 封面"
+                    className="h-9 w-7 shrink-0 border border-foreground/10 bg-white object-cover"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium">封面</p>
+                    <p
+                      className="truncate text-[11px] text-muted-foreground"
+                      title={selected.parsed.cover.path}
+                    >
+                      {selected.parsed.cover.zipName === selected.parsed.pages[0].zipName
+                        ? "使用第 1 页"
+                        : selected.parsed.cover.path.split("/").pop()}
+                    </p>
+                  </div>
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleExtractCover}
+                  disabled={converting}
+                  className="h-8 shrink-0 gap-1.5"
+                >
+                  {coverSavedId === selected.id ? (
+                    <Check className="h-3.5 w-3.5" />
+                  ) : (
+                    <ImageDown className="h-3.5 w-3.5" />
+                  )}
+                  {coverSavedId === selected.id ? "已提取" : "提取封面"}
+                </Button>
+              </div>
+            </>
+          )}
+
+          {selected?.status === "error" && selected.error && (
+            <Alert variant="destructive" className="mt-3">
+              <AlertCircle className="h-4 w-4" />
+              <AlertTitle>这本转换失败</AlertTitle>
+              <AlertDescription>{selected.error}</AlertDescription>
+            </Alert>
+          )}
+
+          <div className="mt-4 border-t border-foreground/10 pt-4">
+            {converting && batchProgress ? (
+              <div className="rounded-md border border-foreground/15 bg-[hsl(0_0%_98.5%)] p-3.5">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="flex items-center gap-2 text-sm font-medium">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    正在转换
+                  </span>
+                  <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
+                    {batchProgress.bookIndex} / {batchProgress.bookCount} 本
+                  </span>
+                </div>
+                {batchIndeterminate ? (
+                  <div className="relative mt-3.5 h-2 w-full overflow-hidden rounded-full bg-secondary">
+                    <div className="absolute inset-y-0 left-0 w-1/4 animate-indeterminate rounded-full bg-primary" />
+                  </div>
+                ) : (
+                  <Progress className="mt-3.5" value={batchPercent} />
+                )}
+                <div className="mt-2.5 flex items-center justify-between gap-3 text-[11px] text-muted-foreground">
+                  <span className="line-clamp-2">
+                    {batchProgress.message}
+                    {!batchIndeterminate && (
+                      <span className="ml-2 font-mono tabular-nums text-foreground">
+                        {batchPercent}%
+                      </span>
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCancel}
+                    disabled={cancelling}
+                    className="shrink-0 font-medium text-foreground underline underline-offset-2 hover:opacity-70 disabled:opacity-50"
+                  >
+                    {cancelling ? "正在取消…" : "取消"}
+                  </button>
+                </div>
+              </div>
+            ) : doneCount > 0 ? (
+              <div className="rounded-md border border-foreground/15 bg-[hsl(0_0%_98.5%)] p-3.5">
+                <div className="flex items-start gap-3">
+                  <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-foreground text-background">
+                    <Check className="h-3.5 w-3.5" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold">
+                      {items.length === 1
+                        ? "转换完成"
+                        : doneCount === items.length
+                          ? `全部 ${doneCount} 本完成`
+                          : `已完成 ${doneCount} / ${items.length} 本`}
+                    </p>
+                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                      {singleResult
+                        ? `${singleResult.filename} · ${formatBytes(singleResult.size)} · ${singleResult.pages} 页`
+                        : `共 ${doneCount} 本 · 可单本下载或打包 ZIP`}
+                      {failedCount > 0 ? ` · ${failedCount} 本失败` : ""}
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      <Badge variant="outline" className="border-foreground/15">
+                        固定版式 KF8
+                      </Badge>
+                      {doneItems[0].result && (
+                        <Badge variant="outline" className="border-foreground/15">
+                          {doneItems[0].result.fit === "original"
+                            ? `原始比例 ≤${doneItems[0].result.deviceWidth}×${doneItems[0].result.deviceHeight}`
+                            : `${doneItems[0].result.deviceWidth}×${doneItems[0].result.deviceHeight}`}
+                        </Badge>
+                      )}
+                      {(() => {
+                        const totalCropped = doneItems.reduce(
+                          (sum, item) => sum + (item.result?.croppedPages ?? 0),
+                          0,
+                        )
+                        return totalCropped > 0 ? (
+                          <Badge variant="outline" className="border-foreground/15">
+                            裁白边 {totalCropped} 页
+                          </Badge>
+                        ) : null
+                      })()}
                     </div>
                   </div>
-                  <div className="mt-4 flex gap-2">
+                </div>
+                <div className="mt-3.5 flex gap-2">
+                  <Button
+                    className="h-10 min-w-0 flex-1 gap-2"
+                    onClick={() => void handleDownloadAll()}
+                    disabled={zipping}
+                  >
+                    {zipping ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Download className="h-4 w-4" />
+                    )}
+                    {doneCount > 1 ? "下载全部（ZIP）" : "下载 AZW3"}
+                  </Button>
+                  {pendingItems.length > 0 ? (
                     <Button
-                      className="h-11 min-w-0 flex-1 gap-2"
-                      onClick={() => void handleDownloadAll()}
+                      variant="outline"
+                      className="h-10 shrink-0 gap-2 px-3"
+                      onClick={() => void handleConvert(pendingItems)}
                       disabled={zipping}
                     >
-                      {zipping ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <Download className="h-4 w-4" />
-                      )}
-                      {doneCount > 1 ? "下载全部（ZIP）" : "下载 AZW3"}
+                      <ArrowRight className="h-4 w-4" />
+                      <span className="hidden sm:inline">{pendingItems.length} 本待转换</span>
+                      <span className="sm:hidden">{pendingItems.length} 本</span>
                     </Button>
-                    {pendingItems.length > 0 ? (
-                      <Button
-                        variant="outline"
-                        className="h-11 shrink-0 gap-2"
-                        onClick={() => void handleConvert(pendingItems)}
-                        disabled={zipping}
-                      >
-                        <ArrowRight className="h-4 w-4" />
-                        <span className="hidden sm:inline">{pendingItems.length} 本待转换</span>
-                        <span className="sm:hidden">{pendingItems.length} 本</span>
-                      </Button>
-                    ) : (
-                      <Button
-                        variant="outline"
-                        className="h-11 shrink-0 gap-2"
-                        onClick={() => void handleConvert(items)}
-                        disabled={zipping}
-                      >
-                        <RefreshCw className="h-4 w-4" />
-                        <span className="hidden sm:inline">重新转换全部</span>
-                      </Button>
-                    )}
-                  </div>
-                  {pendingItems.length > 0 && (
-                    <button
-                      type="button"
-                      className="mt-2.5 text-[11px] text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                  ) : (
+                    <Button
+                      variant="outline"
+                      className="h-10 shrink-0 gap-2 px-3"
                       onClick={() => void handleConvert(items)}
                       disabled={zipping}
                     >
-                      重新转换全部（{items.length} 本）
-                    </button>
+                      <RefreshCw className="h-4 w-4" />
+                      <span className="hidden sm:inline">重新转换</span>
+                    </Button>
                   )}
-                  <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">
-                    用 USB 把 .azw3 复制到 Kindle 的 <span className="font-mono">documents</span>{" "}
-                    文件夹即可。失败的条目会显示在左侧队列中，点击可查看原因。
-                  </p>
                 </div>
-              ) : (
-                <>
-                  <div className="mb-3 flex items-center justify-between gap-3 text-xs">
-                    <span className="text-muted-foreground">输出文件</span>
-                    <span className="font-mono text-[11px] tabular-nums">
-                      {items.length > 0
-                        ? `${items.length} 本 · ${fitLabel}${items.length === 1 ? ` · ${autoRtl ? "RTL" : "LTR"}` : ""}`
-                        : "AZW3 · 固定版式"}
-                    </span>
-                  </div>
-                  <Button
-                    size="lg"
-                    className="h-12 w-full gap-2 text-[15px]"
-                    disabled={items.length === 0 || importing !== null || converting}
+                {pendingItems.length > 0 && (
+                  <button
+                    type="button"
+                    className="mt-2 text-[11px] text-muted-foreground underline underline-offset-2 hover:text-foreground"
                     onClick={() => void handleConvert(items)}
+                    disabled={zipping}
                   >
-                    {items.length > 1
-                      ? `开始转换（${items.length} 本）`
-                      : failedCount > 0
-                        ? "重试转换"
-                        : "开始转换"}
-                    <ArrowRight className="h-4 w-4" />
-                  </Button>
-                  <p className="mt-3 text-center text-[11px] leading-relaxed text-muted-foreground">
-                    端侧转换 ·{" "}
-                    {threadCount > 1 ? `自动多线程（${threadCount} 线程）` : "单线程"} · 不上传 ·
-                    多本按队列处理
-                  </p>
-                </>
-              )}
-            </div>
+                    重新转换全部（{items.length} 本）
+                  </button>
+                )}
+                <p className="mt-2.5 text-[11px] leading-relaxed text-muted-foreground">
+                  USB 复制到 Kindle 的 <span className="font-mono">documents</span> 文件夹即可。
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="mb-2.5 flex items-center justify-between gap-3 text-xs">
+                  <span className="text-muted-foreground">输出</span>
+                  <span className="truncate font-mono text-[11px] tabular-nums">
+                    {items.length > 0
+                      ? `${items.length} 本 · ${fitLabel}${items.length === 1 ? ` · ${autoRtl ? "RTL" : "LTR"}` : ""}`
+                      : "AZW3 · 固定版式"}
+                  </span>
+                </div>
+                <Button
+                  size="lg"
+                  className="h-11 w-full gap-2 text-[15px]"
+                  disabled={items.length === 0 || importing !== null || converting}
+                  onClick={() => void handleConvert(items)}
+                >
+                  {items.length > 1
+                    ? `开始转换（${items.length} 本）`
+                    : failedCount > 0
+                      ? "重试转换"
+                      : "开始转换"}
+                  <ArrowRight className="h-4 w-4" />
+                </Button>
+                <p className="mt-2.5 text-center text-[11px] leading-relaxed text-muted-foreground">
+                  端侧转换 ·{" "}
+                  {threadCount > 1 ? `自动多线程（${threadCount} 线程）` : "单线程"} · 不上传
+                </p>
+              </>
+            )}
           </div>
         </div>
       </Card>

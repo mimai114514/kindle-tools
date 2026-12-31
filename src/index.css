@@ -37,7 +37,7 @@
   }
 
   body {
-    @apply bg-background text-foreground antialiased;
+    @apply bg-[hsl(0_0%_97%)] text-foreground antialiased;
     font-feature-settings: "ss01" on, "cv01" on;
     text-rendering: optimizeLegibility;
   }
@@ -58,23 +58,12 @@
     @apply font-mono text-[11px] uppercase tracking-[0.16em] text-muted-foreground;
   }
 
-  .bg-grid {
-    background-image: radial-gradient(hsl(var(--foreground) / 0.09) 1px, transparent 1px);
-    background-size: 18px 18px;
-  }
 
-  .bg-halftone {
-    background-image: radial-gradient(hsl(var(--foreground) / 0.12) 1px, transparent 1.1px);
-    background-size: 7px 7px;
-  }
 
   .text-balance {
     text-wrap: balance;
   }
 
-  .shadow-hard {
-    box-shadow: 4px 4px 0 0 hsl(var(--foreground));
-  }
 
   .no-scrollbar::-webkit-scrollbar {
     display: none;
