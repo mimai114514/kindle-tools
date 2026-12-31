@@ -21,6 +21,7 @@ import { Progress } from "@/components/ui/progress"
 import { cn } from "@/lib/utils"
 
 const MAX_FILE_SIZE = 512 * 1024 * 1024
+const CHUNK_CONCURRENCY = 3
 
 interface UploadItem {
   id: string
@@ -105,7 +106,10 @@ async function putChunk(url: string, body: ArrayBuffer, signal: AbortSignal) {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const response = await fetch(url, { method: "PUT", body, signal })
-      if (response.ok) return
+      if (response.ok) {
+        await response.arrayBuffer().catch(() => undefined)
+        return
+      }
       const error = await apiError(response)
       if (error.status >= 400 && error.status < 500) throw error
       lastError = error
@@ -297,31 +301,78 @@ export function PushTool() {
         const chunkSize = Number(init.chunkSize) || 4 * 1024 * 1024
         const chunkCount = Number(init.chunks)
         let fileUploaded = 0
+        setOverall({
+          uploaded: completedBytes,
+          total: totalBytesToSend,
+          current: entry.file.name,
+        })
 
-        for (let chunkIndex = 0; chunkIndex < chunkCount; chunkIndex++) {
-          if (controller.signal.aborted) throw new DOMException("发送已取消", "AbortError")
-          const start = chunkIndex * chunkSize
-          const end = Math.min(entry.file.size, start + chunkSize)
-          const body = await entry.file.slice(start, end).arrayBuffer()
-          await putChunk(
-            `/api/push/${code}/files/${fileId}/chunks/${chunkIndex}`,
-            body,
-            controller.signal,
+        const fileAbort = new AbortController()
+        const onOuterAbort = () => fileAbort.abort()
+        controller.signal.addEventListener("abort", onOuterAbort, { once: true })
+        let nextChunk = 0
+        let firstChunkError: unknown = null
+        try {
+          const workerCount = Math.min(CHUNK_CONCURRENCY, Math.max(1, chunkCount))
+          const runChunkWorker = async () => {
+            while (!fileAbort.signal.aborted) {
+              const chunkIndex = nextChunk++
+              if (chunkIndex >= chunkCount) return
+              if (controller.signal.aborted) {
+                throw new DOMException("发送已取消", "AbortError")
+              }
+              const start = chunkIndex * chunkSize
+              const end = Math.min(entry.file.size, start + chunkSize)
+              const body = await entry.file.slice(start, end).arrayBuffer()
+              if (fileAbort.signal.aborted) return
+              try {
+                await putChunk(
+                  `/api/push/${code}/files/${fileId}/chunks/${chunkIndex}`,
+                  body,
+                  fileAbort.signal,
+                )
+              } catch (error) {
+                if (controller.signal.aborted) {
+                  throw new DOMException("发送已取消", "AbortError")
+                }
+                if (!firstChunkError) {
+                  firstChunkError = error
+                  fileAbort.abort()
+                }
+                return
+              }
+              if (controller.signal.aborted) {
+                throw new DOMException("发送已取消", "AbortError")
+              }
+              const length = end - start
+              fileUploaded += length
+              setItems((prev) =>
+                prev.map((item) =>
+                  item.id === entry.id ? { ...item, uploaded: fileUploaded } : item,
+                ),
+              )
+              setOverall({
+                uploaded: completedBytes + fileUploaded,
+                total: totalBytesToSend,
+                current: entry.file.name,
+              })
+            }
+          }
+          const results = await Promise.allSettled(
+            Array.from({ length: workerCount }, () => runChunkWorker()),
           )
-          const length = end - start
-          fileUploaded += length
-          completedBytes += length
-          setItems((prev) =>
-            prev.map((item) =>
-              item.id === entry.id ? { ...item, uploaded: fileUploaded } : item,
-            ),
+          if (controller.signal.aborted) {
+            throw new DOMException("发送已取消", "AbortError")
+          }
+          if (firstChunkError) throw firstChunkError
+          const rejected = results.find(
+            (result): result is PromiseRejectedResult => result.status === "rejected",
           )
-          setOverall({
-            uploaded: completedBytes,
-            total: totalBytesToSend,
-            current: entry.file.name,
-          })
+          if (rejected) throw rejected.reason
+        } finally {
+          controller.signal.removeEventListener("abort", onOuterAbort)
         }
+        completedBytes += entry.file.size
 
         const completeResponse = await fetch(
           `/api/push/${code}/files/${fileId}/complete`,
@@ -513,7 +564,7 @@ export function PushTool() {
             <p className="flex items-start gap-2 text-[11px] leading-relaxed text-muted-foreground">
               <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span>
-                文件经本站临时中转，分片上传（4 MB/片），Kindle 下载完成后自动删除，取件码 1 小时后失效。单文件最大 512 MB。
+                文件经本站临时中转，分片上传（4 MB/片，最多 3 片并行），Kindle 下载完成后自动删除，取件码 1 小时后失效。单文件最大 512 MB。
               </span>
             </p>
           </div>
@@ -762,7 +813,7 @@ export function PushTool() {
                 </Button>
                 <p className="mt-2.5 text-center text-[11px] leading-relaxed text-muted-foreground">
                   {connected
-                    ? "分片上传 · 临时中转 · 下载后自动删除"
+                    ? "分片上传（3 片并行）· 临时中转 · 下载后自动删除"
                     : "先输入 Kindle 上显示的取件码"}
                 </p>
               </>
