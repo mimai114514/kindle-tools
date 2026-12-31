@@ -3,6 +3,7 @@ import { zipSync } from "fflate"
 import {
   AlertCircle,
   ArrowRight,
+  BookOpen,
   Check,
   Download,
   Image as ImageIcon,
@@ -90,9 +91,9 @@ interface QueueItem {
   file: File
   size: number
   parsed: ParsedEpub
-  firstPage: FirstPage
-  originalUrl: string
-  cover: CoverAsset
+  firstPage?: FirstPage
+  originalUrl?: string
+  cover?: CoverAsset
   status: "ready" | "converting" | "done" | "error"
   progress?: ConvertProgress
   result?: QueueResult
@@ -138,6 +139,10 @@ function errorMessage(error: unknown): string {
 
 function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError"
+}
+
+function bookPageCount(parsed: ParsedEpub): number {
+  return parsed.kind === "text" ? parsed.chapterCount : parsed.pages.length
 }
 
 function safeBaseName(title: string): string {
@@ -217,7 +222,8 @@ export function Converter() {
     [items],
   )
   const failedCount = items.filter((item) => item.status === "error").length
-  const totalQueuePages = items.reduce((sum, item) => sum + item.parsed.pages.length, 0)
+  const totalQueuePages = items.reduce((sum, item) => sum + bookPageCount(item.parsed), 0)
+  const allTextQueue = items.length > 0 && items.every((item) => item.parsed.kind === "text")
 
   const autoRtl = selected
     ? settings.readingDirection === "auto"
@@ -256,7 +262,7 @@ export function Converter() {
   const releaseItemUrls = useCallback(
     (item: QueueItem) => {
       releaseUrl(item.originalUrl)
-      releaseUrl(item.cover.url)
+      releaseUrl(item.cover?.url)
       if (item.result) releaseUrl(item.result.url)
     },
     [releaseUrl],
@@ -324,7 +330,7 @@ export function Converter() {
         else valid.push(candidate)
       }
       if (valid.length === 0) {
-        setError("请选择 .epub 格式的漫画文件（可多选）。")
+        setError("请选择 .epub 格式的电子书（可多选）。")
         return
       }
 
@@ -343,32 +349,61 @@ export function Converter() {
         try {
           const bytes = new Uint8Array(await file.arrayBuffer())
           const parsedEpub = parseEpub(bytes)
-          const first = extractImages(parsedEpub.archive, [parsedEpub.pages[0].zipName])[0]
-          const coverRef = parsedEpub.cover
-          const coverBytes =
-            coverRef.zipName === parsedEpub.pages[0].zipName
-              ? first
-              : extractImages(parsedEpub.archive, [coverRef.zipName])[0]
-          if (requestId !== importReqRef.current) return
-
-          const originalUrl = makeUrl(
-            new Blob([first as unknown as BlobPart], { type: parsedEpub.pages[0].mime }),
-          )
-          const coverUrl = makeUrl(
-            new Blob([coverBytes as unknown as BlobPart], { type: coverRef.mime }),
-          )
           // Drop the archive bytes; conversion re-reads the File on demand to keep
           // memory low when many books are queued.
           const lightParsed: ParsedEpub = { ...parsedEpub, archive: new Uint8Array(0) }
-          const item: QueueItem = {
-            id: createId(),
-            file,
-            size: file.size,
-            parsed: lightParsed,
-            firstPage: { bytes: first, mime: parsedEpub.pages[0].mime },
-            originalUrl,
-            cover: { bytes: coverBytes, mime: coverRef.mime, url: coverUrl },
-            status: "ready",
+          let item: QueueItem
+          if (parsedEpub.kind === "comic") {
+            const first = extractImages(parsedEpub.archive, [parsedEpub.pages[0].zipName])[0]
+            const coverRef = parsedEpub.cover ?? parsedEpub.pages[0]
+            const coverBytes =
+              coverRef.zipName === parsedEpub.pages[0].zipName
+                ? first
+                : extractImages(parsedEpub.archive, [coverRef.zipName])[0]
+            if (requestId !== importReqRef.current) return
+            const originalUrl = makeUrl(
+              new Blob([first as unknown as BlobPart], { type: parsedEpub.pages[0].mime }),
+            )
+            const coverUrl = makeUrl(
+              new Blob([coverBytes as unknown as BlobPart], { type: coverRef.mime }),
+            )
+            item = {
+              id: createId(),
+              file,
+              size: file.size,
+              parsed: lightParsed,
+              firstPage: { bytes: first, mime: parsedEpub.pages[0].mime },
+              originalUrl,
+              cover: { bytes: coverBytes, mime: coverRef.mime, url: coverUrl },
+              status: "ready",
+            }
+          } else {
+            let cover: CoverAsset | undefined
+            if (parsedEpub.cover) {
+              try {
+                const coverBytes = extractImages(parsedEpub.archive, [parsedEpub.cover.zipName])[0]
+                cover = {
+                  bytes: coverBytes,
+                  mime: parsedEpub.cover.mime,
+                  url: makeUrl(
+                    new Blob([coverBytes as unknown as BlobPart], {
+                      type: parsedEpub.cover.mime,
+                    }),
+                  ),
+                }
+              } catch {
+                cover = undefined
+              }
+            }
+            if (requestId !== importReqRef.current) return
+            item = {
+              id: createId(),
+              file,
+              size: file.size,
+              parsed: lightParsed,
+              cover,
+              status: "ready",
+            }
           }
           setItems((prev) => [...prev, item])
           setSelectedId((prev) => prev ?? item.id)
@@ -386,7 +421,7 @@ export function Converter() {
   )
 
   const handleExtractCover = () => {
-    if (!selected || converting) return
+    if (!selected || !selected.cover || converting) return
     const url = makeUrl(
       new Blob([selected.cover.bytes as unknown as BlobPart], { type: selected.cover.mime }),
     )
@@ -503,13 +538,13 @@ export function Converter() {
     setCancelling(false)
     const totalPages = Math.max(
       1,
-      targets.reduce((sum, item) => sum + item.parsed.pages.length, 0),
+      targets.reduce((sum, item) => sum + bookPageCount(item.parsed), 0),
     )
     let completedPages = 0
     setBatchProgress({
       percent: 0,
       indeterminate: true,
-      message: `准备转换 ${targets.length} 本漫画…`,
+      message: `准备转换 ${targets.length} 本电子书…`,
       bookIndex: 1,
       bookCount: targets.length,
     })
@@ -528,7 +563,7 @@ export function Converter() {
                   progress: {
                     phase: "reading",
                     current: 0,
-                    total: item.parsed.pages.length,
+                    total: bookPageCount(item.parsed),
                     message: "正在读取文件…",
                   },
                   result: undefined,
@@ -552,7 +587,7 @@ export function Converter() {
             Math.min(
               100,
               Math.round(
-                ((completedPages + fraction * item.parsed.pages.length) / totalPages) * 100,
+                ((completedPages + fraction * bookPageCount(item.parsed)) / totalPages) * 100,
               ),
             ),
           )
@@ -600,7 +635,7 @@ export function Converter() {
             ),
           )
         }
-        completedPages += item.parsed.pages.length
+        completedPages += bookPageCount(item.parsed)
       }
     } finally {
       setConverting(false)
@@ -735,7 +770,7 @@ export function Converter() {
                 variant="outline"
                 className="mr-1 border-foreground/15 font-sans text-[11px] normal-case tracking-normal"
               >
-                {items.length} 本 · {totalQueuePages} 页
+                {items.length} 本 · {totalQueuePages} 页/章
               </Badge>
               <Button
                 variant="ghost"
@@ -785,9 +820,11 @@ export function Converter() {
                 <Upload className="h-5 w-5" />
               </span>
               <p className="mt-3 text-sm font-semibold tracking-tight">
-                {dragActive ? "松开即可导入" : "拖入漫画 EPUB"}
+                {dragActive ? "松开即可导入" : "拖入 EPUB 电子书"}
               </p>
-              <p className="mt-1 text-xs text-muted-foreground">或点击选择文件 · 支持多选 .epub</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                或点击选择文件 · 支持漫画与文字书 · 可多选 .epub
+              </p>
               <p className="mt-3 inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
                 <ShieldCheck className="h-3.5 w-3.5" />
                 仅在本机浏览器处理，不上传
@@ -840,11 +877,17 @@ export function Converter() {
                           : "border-foreground/10 hover:border-foreground/35",
                       )}
                     >
-                      <img
-                        src={item.cover.url}
-                        alt=""
-                        className="h-11 w-8 shrink-0 border border-foreground/10 bg-white object-cover"
-                      />
+                      {item.cover ? (
+                        <img
+                          src={item.cover.url}
+                          alt=""
+                          className="h-11 w-8 shrink-0 border border-foreground/10 bg-white object-cover"
+                        />
+                      ) : (
+                        <span className="flex h-11 w-8 shrink-0 items-center justify-center border border-foreground/10 bg-[hsl(0_0%_98.5%)]">
+                          <BookOpen className="h-4 w-4 text-muted-foreground" />
+                        </span>
+                      )}
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-[13px] font-medium" title={item.parsed.title}>
                           {item.parsed.title}
@@ -853,7 +896,10 @@ export function Converter() {
                           className="truncate text-[11px] text-muted-foreground"
                           title={item.file.name}
                         >
-                          {item.file.name} · {formatBytes(item.size)} · {item.parsed.pages.length} 页
+                          {item.file.name} · {formatBytes(item.size)} ·{" "}
+                          {item.parsed.kind === "text"
+                            ? `${item.parsed.chapterCount} 章`
+                            : `${item.parsed.pages.length} 页`}
                         </p>
                         <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px]">
                           {item.status === "ready" && (
@@ -954,11 +1000,17 @@ export function Converter() {
         <div className="flex items-center justify-between gap-2 border-b border-foreground/10 px-4 py-2.5">
           <span className="font-mono-label text-foreground">02 / 设置</span>
           <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground">
-            固定版式 KF8
+            {selected?.parsed.kind === "text" ? "可重排 KF8" : "固定版式 KF8"}
           </span>
         </div>
 
         <div className="space-y-4 p-4">
+          {selected?.parsed.kind === "text" && (
+            <div className="rounded-md border border-foreground/10 bg-[hsl(0_0%_98.5%)] p-3 text-[11px] leading-relaxed text-muted-foreground">
+              文字书会转换为<strong className="font-medium text-foreground">可重排 AZW3</strong>
+              ，保留文字排版、插图、CSS 与目录；下方设备、裁边、适配与画质设置仅用于漫画。
+            </div>
+          )}
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-1">
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
@@ -1151,7 +1203,7 @@ export function Converter() {
               </span>
               <p className="mt-3 text-sm font-medium">导入 EPUB 后在此预览</p>
               <p className="mt-1 max-w-[230px] text-xs leading-relaxed text-muted-foreground">
-                显示所选书第 1 页的裁边与适配效果，调整参数实时更新。
+                漫画显示第 1 页的裁边与适配效果；文字书显示内容预览。
               </p>
             </div>
           )}
@@ -1163,7 +1215,72 @@ export function Converter() {
             </div>
           )}
 
-          {selected && selectedPage && (
+          {selected && selected.parsed.kind === "text" && (
+            <>
+              <div className="rounded-md border border-foreground/10 bg-[hsl(0_0%_98.5%)] p-3.5">
+                <div className="flex items-start gap-3">
+                  {selected.cover ? (
+                    <img
+                      src={selected.cover.url}
+                      alt="EPUB 封面"
+                      className="h-24 w-[68px] shrink-0 border border-foreground/10 bg-white object-cover"
+                    />
+                  ) : (
+                    <span className="flex h-24 w-[68px] shrink-0 items-center justify-center border border-foreground/10 bg-white">
+                      <BookOpen className="h-5 w-5 text-muted-foreground" />
+                    </span>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <Badge variant="outline" className="border-foreground/15">
+                      文字书 · 可重排
+                    </Badge>
+                    <p className="mt-1.5 truncate text-sm font-semibold" title={selected.parsed.title}>
+                      {selected.parsed.title}
+                    </p>
+                    <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                      {selected.parsed.author || "未知作者"} · {selected.parsed.chapterCount} 章
+                    </p>
+                  </div>
+                </div>
+                <div className="mt-3 max-h-[210px] overflow-hidden whitespace-pre-wrap rounded-md border border-foreground/10 bg-white p-3 text-[12px] leading-relaxed text-foreground/85">
+                  {selected.parsed.textPreview ||
+                    "将保留章节文字、插图、样式与目录，输出可重排 AZW3。"}
+                </div>
+                <p className="mt-2.5 text-[11px] leading-relaxed text-muted-foreground">
+                  将转换为可重排 AZW3，保留文字排版、插图、CSS 与目录。
+                </p>
+              </div>
+              {selected.cover && selected.parsed.cover && (
+                <div className="mt-3 flex items-center justify-between gap-3 rounded-md border border-foreground/10 bg-[hsl(0_0%_98.5%)] p-2.5">
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium">封面</p>
+                    <p
+                      className="truncate text-[11px] text-muted-foreground"
+                      title={selected.parsed.cover.path}
+                    >
+                      {selected.parsed.cover.path.split("/").pop()}
+                    </p>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={handleExtractCover}
+                    disabled={converting}
+                    className="h-8 shrink-0 gap-1.5"
+                  >
+                    {coverSavedId === selected.id ? (
+                      <Check className="h-3.5 w-3.5" />
+                    ) : (
+                      <ImageDown className="h-3.5 w-3.5" />
+                    )}
+                    {coverSavedId === selected.id ? "已提取" : "提取封面"}
+                  </Button>
+                </div>
+              )}
+            </>
+          )}
+
+          {selected && selected.parsed.kind === "comic" && selectedPage && (
             <>
               <div className="grid grid-cols-2 gap-3">
                 <figure className="min-w-0">
@@ -1215,40 +1332,42 @@ export function Converter() {
                 </span>
               </div>
 
-              <div className="mt-3 flex items-center justify-between gap-3 rounded-md border border-foreground/10 bg-[hsl(0_0%_98.5%)] p-2.5">
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <img
-                    src={selected.cover.url}
-                    alt="EPUB 封面"
-                    className="h-9 w-7 shrink-0 border border-foreground/10 bg-white object-cover"
-                  />
-                  <div className="min-w-0">
-                    <p className="text-xs font-medium">封面</p>
-                    <p
-                      className="truncate text-[11px] text-muted-foreground"
-                      title={selected.parsed.cover.path}
-                    >
-                      {selected.parsed.cover.zipName === selected.parsed.pages[0].zipName
-                        ? "使用第 1 页"
-                        : selected.parsed.cover.path.split("/").pop()}
-                    </p>
+              {selected.cover && selected.parsed.cover && (
+                <div className="mt-3 flex items-center justify-between gap-3 rounded-md border border-foreground/10 bg-[hsl(0_0%_98.5%)] p-2.5">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <img
+                      src={selected.cover.url}
+                      alt="EPUB 封面"
+                      className="h-9 w-7 shrink-0 border border-foreground/10 bg-white object-cover"
+                    />
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium">封面</p>
+                      <p
+                        className="truncate text-[11px] text-muted-foreground"
+                        title={selected.parsed.cover.path}
+                      >
+                        {selected.parsed.cover.zipName === selected.parsed.pages[0].zipName
+                          ? "使用第 1 页"
+                          : selected.parsed.cover.path.split("/").pop()}
+                      </p>
+                    </div>
                   </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={handleExtractCover}
+                    disabled={converting}
+                    className="h-8 shrink-0 gap-1.5"
+                  >
+                    {coverSavedId === selected.id ? (
+                      <Check className="h-3.5 w-3.5" />
+                    ) : (
+                      <ImageDown className="h-3.5 w-3.5" />
+                    )}
+                    {coverSavedId === selected.id ? "已提取" : "提取封面"}
+                  </Button>
                 </div>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={handleExtractCover}
-                  disabled={converting}
-                  className="h-8 shrink-0 gap-1.5"
-                >
-                  {coverSavedId === selected.id ? (
-                    <Check className="h-3.5 w-3.5" />
-                  ) : (
-                    <ImageDown className="h-3.5 w-3.5" />
-                  )}
-                  {coverSavedId === selected.id ? "已提取" : "提取封面"}
-                </Button>
-              </div>
+              )}
             </>
           )}
 
@@ -1314,15 +1433,22 @@ export function Converter() {
                     </p>
                     <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
                       {singleResult
-                        ? `${singleResult.filename} · ${formatBytes(singleResult.size)} · ${singleResult.pages} 页`
+                        ? `${singleResult.filename} · ${formatBytes(singleResult.size)} · ${singleResult.pages} ${singleResult.kind === "text" ? "章" : "页"}`
                         : `共 ${doneCount} 本 · 可单本下载或打包 ZIP`}
                       {failedCount > 0 ? ` · ${failedCount} 本失败` : ""}
                     </p>
                     <div className="mt-2 flex flex-wrap gap-1.5">
-                      <Badge variant="outline" className="border-foreground/15">
-                        固定版式 KF8
-                      </Badge>
-                      {doneItems[0].result && (
+                      {doneItems.some((item) => item.result?.kind === "comic") && (
+                        <Badge variant="outline" className="border-foreground/15">
+                          固定版式 KF8
+                        </Badge>
+                      )}
+                      {doneItems.some((item) => item.result?.kind === "text") && (
+                        <Badge variant="outline" className="border-foreground/15">
+                          可重排 KF8
+                        </Badge>
+                      )}
+                      {doneItems[0].result?.kind === "comic" && (
                         <Badge variant="outline" className="border-foreground/15">
                           {doneItems[0].result.fit === "original"
                             ? `原始比例 ≤${doneItems[0].result.deviceWidth}×${doneItems[0].result.deviceHeight}`
@@ -1399,8 +1525,10 @@ export function Converter() {
                   <span className="text-muted-foreground">输出</span>
                   <span className="truncate font-mono text-[11px] tabular-nums">
                     {items.length > 0
-                      ? `${items.length} 本 · ${fitLabel}${items.length === 1 ? ` · ${autoRtl ? "RTL" : "LTR"}` : ""}`
-                      : "AZW3 · 固定版式"}
+                      ? `${items.length} 本 · ${
+                          allTextQueue ? `${totalQueuePages} 章` : fitLabel
+                        }${items.length === 1 ? ` · ${autoRtl ? "RTL" : "LTR"}` : ""}`
+                      : "AZW3 · 固定版式 / 可重排"}
                   </span>
                 </div>
                 <Button

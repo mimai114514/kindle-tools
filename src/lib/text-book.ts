@@ -1,0 +1,531 @@
+import { unzipSync } from "fflate"
+
+import {
+  buildReflowableAzw3,
+  type ReflowableAzw3Options,
+  type ReflowableChapter,
+  type ReflowableTocEntry,
+} from "./azw3-text"
+import type { ParsedEpub } from "./epub"
+
+const XHTML_NS = "http://www.w3.org/1999/xhtml"
+const IMAGE_DATA_RE = /\.(jpe?g|png|gif|webp|bmp|avif)$/i
+const BASE32_DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUV"
+
+function base32(value: number, width: number): string {
+  let out = ""
+  let v = value
+  for (let i = 0; i < width; i++) {
+    out = BASE32_DIGITS[v % 32] + out
+    v = Math.floor(v / 32)
+  }
+  return out
+}
+
+function normalizePath(path: string): string {
+  const parts: string[] = []
+  for (const part of path.replace(/\\/g, "/").split("/")) {
+    if (!part || part === ".") continue
+    if (part === "..") parts.pop()
+    else parts.push(part)
+  }
+  return parts.join("/")
+}
+
+function safeDecode(value: string): string {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+function decodeEntities(value: string): string {
+  return value
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      try {
+        return String.fromCodePoint(parseInt(hex, 16))
+      } catch {
+        return ""
+      }
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      try {
+        return String.fromCodePoint(parseInt(dec, 10))
+      } catch {
+        return ""
+      }
+    })
+}
+
+function resolveHref(baseFile: string, rawHref: string): { path: string; fragment?: string } {
+  const decoded = decodeEntities(rawHref.trim())
+  const withoutQuery = decoded.split("?")[0]
+  const hashIndex = withoutQuery.indexOf("#")
+  const rawPath = hashIndex >= 0 ? withoutQuery.slice(0, hashIndex) : withoutQuery
+  const rawFragment = hashIndex >= 0 ? withoutQuery.slice(hashIndex + 1) : ""
+  const clean = safeDecode(rawPath)
+  const baseDir = baseFile.includes("/") ? baseFile.slice(0, baseFile.lastIndexOf("/")) : ""
+  let path: string
+  if (!clean) path = normalizePath(baseFile)
+  else if (clean.startsWith("/")) path = normalizePath(clean)
+  else path = normalizePath(baseDir ? `${baseDir}/${clean}` : clean)
+  const fragment = rawFragment ? safeDecode(rawFragment) : undefined
+  return { path, fragment }
+}
+
+function mimeFromPath(path: string): string {
+  const lower = path.toLowerCase()
+  if (lower.endsWith(".png")) return "image/png"
+  if (lower.endsWith(".gif")) return "image/gif"
+  if (lower.endsWith(".webp")) return "image/webp"
+  if (lower.endsWith(".bmp")) return "image/bmp"
+  if (lower.endsWith(".avif")) return "image/avif"
+  if (lower.endsWith(".svg")) return "image/svg+xml"
+  if (lower.endsWith(".css")) return "text/css"
+  if (lower.endsWith(".woff")) return "font/woff"
+  if (lower.endsWith(".woff2")) return "font/woff2"
+  if (lower.endsWith(".ttf")) return "font/ttf"
+  if (lower.endsWith(".otf")) return "font/otf"
+  return "image/jpeg"
+}
+
+function isExternalRef(value: string): boolean {
+  return /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(value)
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+function rewriteTagAttribute(
+  tag: string,
+  attrNames: string[],
+  replacer: (attr: string, value: string) => string,
+): string {
+  let out = tag
+  for (const attr of attrNames) {
+    const re = new RegExp(
+      `((?<![\\w:-])${escapeRegExp(attr)}\\s*=\\s*)(["'])([^"']*)\\2`,
+      "gi",
+    )
+    out = out.replace(re, (_, prefix: string, quote: string, value: string) => {
+      return `${prefix}${quote}${replacer(attr.toLowerCase(), value)}${quote}`
+    })
+  }
+  return out
+}
+
+function getTagAttribute(tag: string, attrName: string): string | undefined {
+  const re = new RegExp(
+    `(?<![\\w:-])${escapeRegExp(attrName)}\\s*=\\s*(["'])([^"']*)\\1`,
+    "i",
+  )
+  const match = re.exec(tag)
+  return match ? match[2] : undefined
+}
+
+function byteOffsetsForPositions(text: string, positions: number[]): Map<number, number> {
+  const unique = Array.from(new Set(positions)).sort((a, b) => a - b)
+  const result = new Map<number, number>()
+  const encoder = new TextEncoder()
+  let previousChar = 0
+  let previousByte = 0
+  for (const position of unique) {
+    if (position < previousChar) continue
+    previousByte += encoder.encode(text.slice(previousChar, position)).length
+    previousChar = position
+    result.set(position, previousByte)
+  }
+  return result
+}
+
+function collectAnchorPositions(fragment: string): Map<string, number> {
+  const anchors = new Map<string, number>()
+  const tagRe = /<([a-zA-Z][\w:-]*)\b[^>]*>/g
+  for (const match of fragment.matchAll(tagRe)) {
+    const tag = match[0]
+    const tagName = (match[1] || "").toLowerCase()
+    const id = getTagAttribute(tag, "id")
+    if (id && !anchors.has(id)) anchors.set(id, match.index ?? 0)
+    if (tagName === "a") {
+      const name = getTagAttribute(tag, "name")
+      if (name && !anchors.has(name)) anchors.set(name, match.index ?? 0)
+    }
+  }
+  return anchors
+}
+
+interface ProcessedChapterState {
+  path: string
+  skeleton: string
+  fragment: string
+  anchors: Map<string, number>
+  byteAnchors: Map<string, number>
+}
+
+export interface TextBookConversion {
+  chapters: ReflowableChapter[]
+  cssFlows: Uint8Array[]
+  resources: { data: Uint8Array }[]
+  coverResourceIndex?: number
+  toc: ReflowableTocEntry[]
+}
+
+export function convertTextEpubToAzw3(
+  parsed: ParsedEpub,
+  options: { rtl: boolean },
+): { azw3: Uint8Array; chapters: number } {
+  const entries = unzipSync(parsed.archive)
+  const entryByPath = new Map<string, Uint8Array>()
+  for (const [name, data] of Object.entries(entries)) {
+    entryByPath.set(normalizePath(name), data)
+    const decoded = normalizePath(safeDecode(name))
+    if (!entryByPath.has(decoded)) entryByPath.set(decoded, data)
+  }
+  const readPath = (path: string): Uint8Array | undefined => {
+    const normalized = normalizePath(path)
+    return (
+      entryByPath.get(normalized) ||
+      entryByPath.get(normalizePath(safeDecode(normalized))) ||
+      Array.from(entryByPath.entries()).find(
+        ([name]) => name.toLowerCase() === normalized.toLowerCase(),
+      )?.[1]
+    )
+  }
+
+  const mimeByPath = new Map<string, string>()
+  for (const item of parsed.manifest) {
+    if (item.mediaType) mimeByPath.set(normalizePath(item.path), item.mediaType)
+  }
+  const mimeFor = (path: string) => mimeByPath.get(normalizePath(path)) || mimeFromPath(path)
+
+  // Raster image resources. kindle:embed indices are 1-based.
+  const resources: { data: Uint8Array }[] = []
+  const resourceIndexByPath = new Map<string, number>()
+  const addResource = (path: string): number | undefined => {
+    const normalized = normalizePath(path)
+    const existing = resourceIndexByPath.get(normalized)
+    if (existing !== undefined) return existing
+    const data = readPath(normalized)
+    if (!data) return undefined
+    resources.push({ data })
+    const index = resources.length
+    resourceIndexByPath.set(normalized, index)
+    return index
+  }
+  for (const item of parsed.manifest) {
+    const path = normalizePath(item.path)
+    const mediaType = item.mediaType
+    const isSvg = mediaType.includes("svg") || path.toLowerCase().endsWith(".svg")
+    if (isSvg) continue
+    if (mediaType.startsWith("image/") || IMAGE_DATA_RE.test(path)) {
+      addResource(path)
+    }
+  }
+
+  // Non-HTML flows: stylesheets and SVG images.
+  const flowIndexByPath = new Map<string, number>()
+  const flowFiles: Uint8Array[] = []
+  const inlineFlowIndex = new Map<string, number>()
+  const cssItems = parsed.manifest.filter(
+    (item) =>
+      item.mediaType.includes("text/css") || item.path.toLowerCase().endsWith(".css"),
+  )
+  const svgItems = parsed.manifest.filter(
+    (item) =>
+      item.mediaType.includes("svg") || item.path.toLowerCase().endsWith(".svg"),
+  )
+  const encoder = new TextEncoder()
+  const decoder = new TextDecoder("utf-8")
+
+  const addFlow = (data: Uint8Array, path?: string): number => {
+    flowFiles.push(data)
+    const index = flowFiles.length
+    if (path) flowIndexByPath.set(normalizePath(path), index)
+    return index
+  }
+  const addInlineFlow = (cssText: string): number => {
+    const existing = inlineFlowIndex.get(cssText)
+    if (existing !== undefined) return existing
+    const index = addFlow(encoder.encode(cssText))
+    inlineFlowIndex.set(cssText, index)
+    return index
+  }
+
+  // Reserve CSS and SVG flow indices before rewriting URLs.
+  const cssStartIndex = flowFiles.length + 1
+  cssItems.forEach((_, i) => {
+    flowIndexByPath.set(normalizePath(cssItems[i].path), cssStartIndex + i)
+  })
+  const svgStartIndex = cssStartIndex + cssItems.length
+  svgItems.forEach((_, i) => {
+    flowIndexByPath.set(normalizePath(svgItems[i].path), svgStartIndex + i)
+  })
+
+  const rewriteReferenceUrl = (baseFile: string, rawValue: string, context: "css" | "html"): string => {
+    const value = rawValue.trim()
+    if (!value || value.startsWith("#") || value.startsWith("data:") || isExternalRef(value)) {
+      return rawValue
+    }
+    const target = resolveHref(baseFile, value)
+    if (context === "css" && flowIndexByPath.has(target.path)) {
+      const flowIndex = flowIndexByPath.get(target.path) as number
+      const mime = mimeFor(target.path)
+      return `kindle:flow:${base32(flowIndex, 4)}?mime=${mime}`
+    }
+    const resourceIndex = resourceIndexByPath.get(target.path)
+    if (resourceIndex !== undefined) {
+      return `kindle:embed:${base32(resourceIndex, 4)}?mime=${mimeFor(target.path)}`
+    }
+    const flowIndex = flowIndexByPath.get(target.path)
+    if (flowIndex !== undefined) {
+      return `kindle:flow:${base32(flowIndex, 4)}?mime=${mimeFor(target.path)}`
+    }
+    return rawValue
+  }
+
+  const rewriteCss = (cssText: string, baseFile: string): string => {
+    let out = cssText.replace(
+      /@import\s+(?:url\(\s*)?(["']?)([^"'()\s]+)\1\s*\)?/gi,
+      (match, _quote: string, value: string) => {
+        if (isExternalRef(value) || value.startsWith("data:")) return match
+        const target = resolveHref(baseFile, value)
+        const flowIndex = flowIndexByPath.get(target.path)
+        if (flowIndex === undefined) return match
+        return `@import url(kindle:flow:${base32(flowIndex, 4)}?mime=text/css)`
+      },
+    )
+    out = out.replace(
+      /url\(\s*(["']?)([^"')]+)\1\s*\)/gi,
+      (match, _quote: string, value: string) => {
+        const rewritten = rewriteReferenceUrl(baseFile, value, "css")
+        if (rewritten === value) return match
+        return `url(${rewritten})`
+      },
+    )
+    return out
+  }
+
+  for (const item of cssItems) {
+    const bytes = readPath(item.path)
+    const cssText = bytes ? decoder.decode(bytes) : ""
+    addFlow(encoder.encode(rewriteCss(cssText, item.path)), item.path)
+  }
+  for (const item of svgItems) {
+    const bytes = readPath(item.path)
+    if (bytes) addFlow(bytes, item.path)
+  }
+
+  const chapterIndexByPath = new Map<string, number>()
+  parsed.documents.forEach((doc, index) => {
+    chapterIndexByPath.set(normalizePath(doc.path), index)
+  })
+
+  const linkPlaceholders = new Map<string, { path: string; fragment?: string }>()
+  let linkCounter = 0
+  const createLinkPlaceholder = (target: { path: string; fragment?: string }): string => {
+    const placeholder = `kindle:pos:fid:0000:off:${base32(linkCounter, 10)}`
+    linkCounter++
+    linkPlaceholders.set(placeholder, target)
+    return placeholder
+  }
+
+  const processHead = (head: string, docPath: string): string => {
+    let out = head
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
+      .replace(/<script\b[^>]*\/>/gi, "")
+    out = out.replace(/<style\b([^>]*)>([\s\S]*?)<\/style>/gi, (_match, _attrs: string, css: string) => {
+      if (!css.trim()) return ""
+      const rewritten = rewriteCss(css, docPath)
+      const flowIndex = addInlineFlow(rewritten)
+      return `<link rel="stylesheet" type="text/css" href="kindle:flow:${base32(flowIndex, 4)}?mime=text/css"/>`
+    })
+    out = out.replace(/<link\b[^>]*>/gi, (tag) => {
+      const rel = (getTagAttribute(tag, "rel") || "").toLowerCase()
+      if (!rel.includes("stylesheet")) return tag
+      const href = getTagAttribute(tag, "href")
+      if (!href) return ""
+      if (isExternalRef(href) || href.startsWith("data:")) return ""
+      const target = resolveHref(docPath, href)
+      const flowIndex = flowIndexByPath.get(target.path)
+      if (flowIndex === undefined) return ""
+      return `<link rel="stylesheet" type="text/css" href="kindle:flow:${base32(flowIndex, 4)}?mime=text/css"/>`
+    })
+    return out
+  }
+
+  const processBody = (body: string, docPath: string): string => {
+    let out = body
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
+      .replace(/<script\b[^>]*\/>/gi, "")
+    out = out.replace(/<style\b([^>]*)>([\s\S]*?)<\/style>/gi, (_match, _attrs: string, css: string) => {
+      if (!css.trim()) return ""
+      const rewritten = rewriteCss(css, docPath)
+      const flowIndex = addInlineFlow(rewritten)
+      return `<link rel="stylesheet" type="text/css" href="kindle:flow:${base32(flowIndex, 4)}?mime=text/css"/>`
+    })
+    out = out.replace(
+      /<(?:img|image|svg:image)\b[^>]*>/gi,
+      (tag) =>
+        rewriteTagAttribute(tag, ["src", "xlink:href", "href"], (_attr, value) =>
+          rewriteReferenceUrl(docPath, value, "html"),
+        ),
+    )
+    out = out.replace(/<a\b[^>]*>/gi, (tag) => {
+      const href = getTagAttribute(tag, "href")
+      if (!href) return tag
+      const trimmed = decodeEntities(href).trim()
+      if (!trimmed || isExternalRef(trimmed)) return tag
+      const target = resolveHref(docPath, trimmed)
+      const targetPath = target.path || normalizePath(docPath)
+      if (!chapterIndexByPath.has(targetPath)) return tag
+      const placeholder = createLinkPlaceholder({ path: targetPath, fragment: target.fragment })
+      return rewriteTagAttribute(tag, ["href"], () => placeholder)
+    })
+    out = out.replace(/style\s*=\s*(["'])([\s\S]*?)\1/gi, (match, quote: string, css: string) => {
+      const rewritten = rewriteCss(css, docPath)
+      if (rewritten === css) return match
+      return `style=${quote}${rewritten}${quote}`
+    })
+    return out
+  }
+
+  const states: ProcessedChapterState[] = []
+  for (let index = 0; index < parsed.documents.length; index++) {
+    const doc = parsed.documents[index]
+    const bytes = readPath(doc.path) || readPath(doc.zipName)
+    if (!bytes) throw new Error(`无法读取 EPUB 章节：${doc.path}`)
+    const text = decoder.decode(bytes).replace(/^\uFEFF/, "")
+    const htmlOpenMatch = /<html\b[^>]*>/i.exec(text)
+    let htmlTag = htmlOpenMatch ? htmlOpenMatch[0] : "<html>"
+    if (!/\bxmlns\s*=/i.test(htmlTag)) {
+      htmlTag = htmlTag.replace(/>$/, ` xmlns="${XHTML_NS}">`)
+    }
+    const headMatch = /<head\b[^>]*>([\s\S]*?)<\/head>/i.exec(text)
+    const bodyMatch = /<body\b([^>]*)>([\s\S]*?)<\/body>/i.exec(text)
+    const headContent = headMatch ? headMatch[1] : ""
+    const bodyAttrs = bodyMatch ? bodyMatch[1] : ""
+    let bodyInner = bodyMatch
+      ? bodyMatch[2]
+      : text
+          .replace(/<head\b[^>]*>[\s\S]*?<\/head>/gi, "")
+          .replace(/<\/?html\b[^>]*>/gi, "")
+          .replace(/^[\s\S]*?<body\b[^>]*>/i, "")
+          .replace(/<\/body>[\s\S]*$/i, "")
+    if (!bodyInner.trim() && !bodyMatch) bodyInner = text
+
+    const head = processHead(headContent, doc.path)
+    bodyInner = processBody(bodyInner, doc.path)
+    const skeleton = `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE html>\n${htmlTag}<head>${head}</head><body${bodyAttrs}></body></html>`
+    states.push({
+      path: normalizePath(doc.path),
+      skeleton,
+      fragment: bodyInner,
+      anchors: collectAnchorPositions(bodyInner),
+      byteAnchors: new Map(),
+    })
+  }
+
+  // Compute UTF-8 byte offsets for anchors on fragments with fixed-width link placeholders.
+  for (const state of states) {
+    const positions = Array.from(state.anchors.values())
+    const offsets = byteOffsetsForPositions(state.fragment, positions)
+    for (const [id, charPos] of state.anchors) {
+      state.byteAnchors.set(id, offsets.get(charPos) ?? 0)
+    }
+  }
+
+  const chapterIndexByNormalizedPath = new Map<string, number>()
+  states.forEach((state, index) => {
+    chapterIndexByNormalizedPath.set(state.path, index)
+    chapterIndexByNormalizedPath.set(state.path.toLowerCase(), index)
+  })
+
+  const resolveTargetOffset = (target: { path: string; fragment?: string }): { chapterIndex: number; offset: number } => {
+    const normalized = normalizePath(target.path)
+    const chapterIndex =
+      chapterIndexByNormalizedPath.get(normalized) ??
+      chapterIndexByNormalizedPath.get(normalized.toLowerCase())
+    if (chapterIndex === undefined) return { chapterIndex: 0, offset: 0 }
+    if (!target.fragment) return { chapterIndex, offset: 0 }
+    const state = states[chapterIndex]
+    return { chapterIndex, offset: state.byteAnchors.get(target.fragment) ?? 0 }
+  }
+
+  const replacementByPlaceholder = new Map<string, string>()
+  for (const [placeholder, target] of linkPlaceholders) {
+    const { chapterIndex, offset } = resolveTargetOffset(target)
+    replacementByPlaceholder.set(
+      placeholder,
+      `kindle:pos:fid:${base32(chapterIndex, 4)}:off:${base32(offset, 10)}`,
+    )
+  }
+  for (const state of states) {
+    state.fragment = state.fragment.replace(
+      /kindle:pos:fid:0000:off:[0-9A-Z]{10}/g,
+      (match) => replacementByPlaceholder.get(match) ?? match,
+    )
+  }
+
+  const toc: ReflowableTocEntry[] = []
+  for (const entry of parsed.toc) {
+    const normalized = normalizePath(entry.path)
+    const chapterIndex =
+      chapterIndexByNormalizedPath.get(normalized) ??
+      chapterIndexByNormalizedPath.get(normalized.toLowerCase())
+    if (chapterIndex === undefined) continue
+    const state = states[chapterIndex]
+    const fragmentOffset = entry.fragment
+      ? state.byteAnchors.get(entry.fragment) ?? 0
+      : 0
+    toc.push({
+      title: entry.title,
+      chapterIndex,
+      fragmentOffset,
+      depth: entry.depth,
+    })
+  }
+  if (toc.length === 0) {
+    toc.push({ title: parsed.title, chapterIndex: 0, fragmentOffset: 0, depth: 0 })
+  }
+
+  let coverResourceIndex: number | undefined
+  if (parsed.cover) {
+    const coverPath = normalizePath(parsed.cover.path)
+    const existing = resourceIndexByPath.get(coverPath)
+    if (existing !== undefined) {
+      coverResourceIndex = existing - 1
+    } else {
+      const data = readPath(coverPath) || readPath(parsed.cover.zipName)
+      if (data) {
+        resources.push({ data })
+        coverResourceIndex = resources.length - 1
+        resourceIndexByPath.set(coverPath, resources.length)
+      }
+    }
+  }
+
+  const writerOptions: ReflowableAzw3Options = {
+    title: parsed.title,
+    author: parsed.author,
+    publisher: parsed.publisher,
+    description: parsed.description,
+    language: parsed.language,
+    identifier: parsed.identifier,
+    rtl: options.rtl,
+    chapters: states.map((state) => ({ skeleton: state.skeleton, fragment: state.fragment })),
+    cssFlows: flowFiles,
+    resources,
+    coverResourceIndex,
+    toc,
+  }
+  const azw3 = buildReflowableAzw3(writerOptions)
+  return { azw3, chapters: states.length }
+}

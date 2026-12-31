@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
     "test:azw3": "tsx scripts/test-azw3.ts",
+    "test:text": "tsx scripts/test-text-azw3.ts",
     "deploy": "wrangler deploy"
   },
   "dependencies": {

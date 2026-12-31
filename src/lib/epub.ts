@@ -6,7 +6,25 @@ export interface EpubPageRef {
   mime: string
 }
 
+export interface EpubManifestItem {
+  id: string
+  path: string
+  zipName?: string
+  mediaType: string
+  properties: string
+}
+
+export interface EpubTocEntry {
+  title: string
+  path: string
+  fragment?: string
+  depth: number
+}
+
+export type EpubKind = "comic" | "text"
+
 export interface ParsedEpub {
+  kind: EpubKind
   title: string
   author?: string
   publisher?: string
@@ -14,8 +32,15 @@ export interface ParsedEpub {
   language?: string
   identifier?: string
   rtlDetected: boolean
+  /** Comic page images; empty for text books. */
   pages: EpubPageRef[]
-  cover: EpubPageRef
+  /** Spine documents for text books; empty for image comics. */
+  documents: EpubPageRef[]
+  chapterCount: number
+  cover?: EpubPageRef
+  manifest: EpubManifestItem[]
+  toc: EpubTocEntry[]
+  textPreview?: string
   archive: Uint8Array
   allImageCount: number
 }
@@ -87,6 +112,54 @@ function readText(bytes: Uint8Array): string {
   return new TextDecoder("utf-8").decode(bytes)
 }
 
+function decodeEntities(value: string): string {
+  return value
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      try {
+        return String.fromCodePoint(parseInt(hex, 16))
+      } catch {
+        return ""
+      }
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      try {
+        return String.fromCodePoint(parseInt(dec, 10))
+      } catch {
+        return ""
+      }
+    })
+}
+
+export function stripHtmlText(value: string): string {
+  const withoutHead = value
+    .replace(/<head\b[\s\S]*?<\/head>/gi, " ")
+    .replace(/<script\b[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[\s\S]*?<\/style>/gi, " ")
+  return decodeEntities(withoutHead.replace(/<[^>]+>/g, " "))
+    .replace(/\s+/g, " ")
+    .trim()
+}
+
+function extractDocTitle(text: string): string | undefined {
+  const titleMatch = text.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i)
+  if (titleMatch) {
+    const title = stripHtmlText(titleMatch[1])
+    if (title) return title
+  }
+  const headingMatch = text.match(/<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]>/i)
+  if (headingMatch) {
+    const heading = stripHtmlText(headingMatch[1])
+    if (heading) return heading
+  }
+  return undefined
+}
+
 function naturalCompare(a: string, b: string): number {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" })
 }
@@ -119,9 +192,24 @@ export function parseEpub(archive: Uint8Array): ParsedEpub {
     normalizedText.set(normalizePath(safeDecode(name)), data)
   }
   const normalizedImageNames = new Map<string, string>()
-  for (const name of allImageNames) {
-    normalizedImageNames.set(normalizePath(name), name)
-    normalizedImageNames.set(normalizePath(safeDecode(name)), name)
+  const normalizedAllNames = new Map<string, string>()
+  for (const name of allNames) {
+    normalizedAllNames.set(normalizePath(name), name)
+    normalizedAllNames.set(normalizePath(safeDecode(name)), name)
+    if (IMAGE_EXT_RE.test(name)) {
+      normalizedImageNames.set(normalizePath(name), name)
+      normalizedImageNames.set(normalizePath(safeDecode(name)), name)
+    }
+  }
+  const findZipName = (path: string): string | undefined => {
+    return (
+      normalizedAllNames.get(path) ||
+      normalizedAllNames.get(normalizePath(safeDecode(path))) ||
+      allNames.find((name) => name.toLowerCase() === path.toLowerCase()) ||
+      allNames.find(
+        (name) => normalizePath(safeDecode(name)).toLowerCase() === path.toLowerCase(),
+      )
+    )
   }
   const findImageZipName = (path: string): string | undefined => {
     return (
@@ -243,6 +331,11 @@ export function parseEpub(archive: Uint8Array): ParsedEpub {
   }
 
   const spineItems = spineEl ? elementsByLocalName(spineEl, "itemref") : []
+  const spineDocRefs: EpubPageRef[] = []
+  const spineDocTitles = new Map<string, string>()
+  let totalTextChars = 0
+  let docsWithText = 0
+  let previewText = ""
   for (const itemref of spineItems) {
     const idref = itemref.getAttribute("idref")
     if (!idref) continue
@@ -264,10 +357,28 @@ export function parseEpub(archive: Uint8Array): ParsedEpub {
     if (item.href.toLowerCase().endsWith(".ncx")) continue
     const docBytes = readEntry(item.href)
     if (!docBytes) continue
+    const text = readText(docBytes)
     for (const path of docImagePaths(item.href, docBytes, mediaType)) addImage(path)
+    const isHtmlDoc =
+      !mediaType.includes("svg") && !item.href.toLowerCase().endsWith(".svg")
+    if (isHtmlDoc) {
+      const zipName = findZipName(item.href) || item.href
+      spineDocRefs.push({
+        path: normalizePath(item.href),
+        zipName,
+        mime: "application/xhtml+xml",
+      })
+      const visible = stripHtmlText(text)
+      const chars = visible.length
+      totalTextChars += chars
+      if (chars >= 20) docsWithText++
+      if (!previewText && visible) previewText = visible.slice(0, 600)
+      const docTitle = extractDocTitle(text)
+      if (docTitle) spineDocTitles.set(normalizePath(item.href), docTitle)
+    }
   }
 
-  // Fallback: manifest images, then any image in the archive, naturally sorted.
+  // Fallback for EPUBs without a typical spine: manifest images, then any image.
   if (orderedImageZips.length === 0) {
     const manifestImages = Array.from(manifest.values())
       .filter((item) => item.mediaType.startsWith("image/") || IMAGE_EXT_RE.test(item.href))
@@ -282,9 +393,34 @@ export function parseEpub(archive: Uint8Array): ParsedEpub {
     }
   }
 
+  const textDocCount = spineDocRefs.length
+  const textDocRatio = textDocCount > 0 ? docsWithText / textDocCount : 0
+  let kind: EpubKind
   if (orderedImageZips.length === 0) {
-    throw new Error("这个 EPUB 里没有找到漫画图片。它可能是纯文字书，或图片使用了不支持的格式。")
+    if (textDocCount > 0 && totalTextChars > 0) {
+      kind = "text"
+    } else {
+      throw new Error("这个 EPUB 里既没有文字内容，也没有找到漫画图片。")
+    }
+  } else if (
+    textDocCount > 0 &&
+    ((textDocCount === 1 && docsWithText >= 1) ||
+      (textDocCount >= 2 && docsWithText >= 2 && textDocRatio >= 0.3) ||
+      totalTextChars >= 300 ||
+      (orderedImageZips.length < textDocCount && docsWithText >= 1))
+  ) {
+    kind = "text"
+  } else {
+    kind = "comic"
   }
+
+  const manifestItems: EpubManifestItem[] = Array.from(manifest.entries()).map(([id, item]) => ({
+    id,
+    path: item.href,
+    zipName: findZipName(item.href),
+    mediaType: item.mediaType,
+    properties: item.properties,
+  }))
 
   // Locate the book cover: EPUB3 cover-image property, EPUB2 meta cover, then guide.
   const coverCandidates: string[] = []
@@ -322,29 +458,133 @@ export function parseEpub(archive: Uint8Array): ParsedEpub {
       break
     }
   }
-  if (!coverZipName) coverZipName = orderedImageZips[0]
+  if (!coverZipName && kind === "comic") coverZipName = orderedImageZips[0]
 
   const pages: EpubPageRef[] = orderedImageZips.map((zipName) => ({
     path: normalizePath(zipName),
     zipName,
     mime: mimeFromPath(zipName),
   }))
-  const cover: EpubPageRef = {
-    path: normalizePath(coverZipName),
-    zipName: coverZipName,
-    mime: mimeFromPath(coverZipName),
+  const cover: EpubPageRef | undefined = coverZipName
+    ? {
+        path: normalizePath(coverZipName),
+        zipName: coverZipName,
+        mime: mimeFromPath(coverZipName),
+      }
+    : undefined
+
+  // Table of contents: EPUB3 nav document, then EPUB2 NCX, then spine headings.
+  const tocEntries: EpubTocEntry[] = []
+  const resolveTocHref = (baseFile: string, rawHref: string): { path: string; fragment?: string } => {
+    const [rawPath, rawFragment] = rawHref.split("#")
+    const path = resolvePath(baseFile, rawPath) || normalizePath(baseFile)
+    const fragment = rawFragment ? safeDecode(rawFragment) : undefined
+    return { path, fragment }
+  }
+  const navItem = manifestItems.find((item) =>
+    item.properties.split(/\s+/).includes("nav"),
+  )
+  if (navItem) {
+    const navBytes = readEntry(navItem.path)
+    if (navBytes) {
+      const navText = readText(navBytes)
+      const navOpenRe = /<nav\b[^>]*>/gi
+      let navInner: string | undefined
+      for (const open of navText.matchAll(navOpenRe)) {
+        const openTag = open[0]
+        if (!/(?:epub:)?type\s*=\s*["'][^"']*toc[^"']*["']/i.test(openTag)) continue
+        const contentStart = (open.index ?? 0) + openTag.length
+        const closeIndex = navText.toLowerCase().indexOf("</nav>", contentStart)
+        navInner = navText.slice(contentStart, closeIndex >= 0 ? closeIndex : undefined)
+        break
+      }
+      if (navInner) {
+        const tokenRe = /<ol\b[^>]*>|<\/ol>|<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi
+        let depth = 0
+        for (const match of navInner.matchAll(tokenRe)) {
+          const token = match[0]
+          if (/^<ol\b/i.test(token)) {
+            depth++
+          } else if (/^<\/ol/i.test(token)) {
+            depth = Math.max(0, depth - 1)
+          } else {
+            const target = resolveTocHref(navItem.path, match[1])
+            const title = stripHtmlText(match[2])
+            if (title && target.path) {
+              tocEntries.push({ title, path: target.path, fragment: target.fragment, depth: Math.max(0, depth - 1) })
+            }
+          }
+        }
+      }
+    }
+  }
+  if (tocEntries.length === 0) {
+    const spineTocId = spineEl?.getAttribute("toc") || ""
+    const ncxItem =
+      (spineTocId ? manifestItems.find((item) => item.id === spineTocId) : undefined) ||
+      manifestItems.find((item) => item.mediaType.includes("dtbncx") || item.path.toLowerCase().endsWith(".ncx"))
+    if (ncxItem) {
+      const ncxBytes = readEntry(ncxItem.path)
+      if (ncxBytes) {
+        const ncxText = readText(ncxBytes)
+        const tokenRe =
+          /<navPoint\b[^>]*>|<\/navPoint>|<text\b[^>]*>([\s\S]*?)<\/text>|<content\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*\/?>/gi
+        const parsedEntries: { title: string; href: string; depth: number }[] = []
+        const stack: { title: string; href: string; depth: number }[] = []
+        for (const match of ncxText.matchAll(tokenRe)) {
+          const token = match[0]
+          if (/^<navPoint\b/i.test(token)) {
+            const entry = { title: "", href: "", depth: stack.length }
+            stack.push(entry)
+            parsedEntries.push(entry)
+          } else if (/^<\/navPoint/i.test(token)) {
+            stack.pop()
+          } else if (/^<text\b/i.test(token)) {
+            if (stack.length > 0) stack[stack.length - 1].title = stripHtmlText(match[1])
+          } else if (/^<content\b/i.test(token)) {
+            if (stack.length > 0) stack[stack.length - 1].href = match[2] || ""
+          }
+        }
+        for (const entry of parsedEntries) {
+          if (!entry.href) continue
+          const target = resolveTocHref(ncxItem.path, entry.href)
+          const title = entry.title || target.path.split("/").pop() || "未命名章节"
+          tocEntries.push({ title, path: target.path, fragment: target.fragment, depth: entry.depth })
+        }
+      }
+    }
+  }
+  if (tocEntries.length === 0 && textDocCount > 0) {
+    spineDocRefs.forEach((doc, index) => {
+      tocEntries.push({
+        title: spineDocTitles.get(doc.path) || `第 ${index + 1} 节`,
+        path: doc.path,
+        depth: 0,
+      })
+    })
+  }
+
+  const documents = kind === "text" ? spineDocRefs : []
+  if (kind === "text" && documents.length === 0) {
+    throw new Error("这个 EPUB 里没有找到可转换的文字章节。")
   }
 
   return {
-    title: title || "未命名漫画",
+    kind,
+    title: title || (kind === "text" ? "未命名书籍" : "未命名漫画"),
     author: authors.length ? authors.join(" / ") : undefined,
     publisher,
     description: description || undefined,
     language,
     identifier,
     rtlDetected,
-    pages,
+    pages: kind === "comic" ? pages : [],
+    documents,
+    chapterCount: kind === "text" ? documents.length : pages.length,
     cover,
+    manifest: manifestItems,
+    toc: kind === "text" ? tocEntries : [],
+    textPreview: kind === "text" ? previewText || undefined : undefined,
     archive,
     allImageCount: allImageNames.length,
   }

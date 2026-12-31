@@ -2,6 +2,7 @@ import { buildAzw3 } from "./azw3"
 import { getDevice, type FitMode, type ReadingDirection } from "./devices"
 import { extractImages, parseEpub, type ParsedEpub } from "./epub"
 import { processPage, type ProcessedPage } from "./image"
+import { convertTextEpubToAzw3 } from "./text-book"
 import { getImagePool } from "./worker-pool"
 
 export interface ConvertSettings {
@@ -23,7 +24,10 @@ export interface ConvertProgress {
   message: string
 }
 
+export type ConvertKind = "comic" | "text"
+
 export interface ConvertResult {
+  kind: ConvertKind
   blob: Blob
   filename: string
   pages: number
@@ -87,13 +91,59 @@ export async function convertEpub(
   }
 
   onProgress({ phase: "parsing", current: 0, total: 0, message: "正在解析 EPUB 目录与页面顺序…" })
-  const parsed = presetParsed ?? parseEpub(archiveBytes)
+  let parsed = presetParsed ?? parseEpub(archiveBytes)
+  if (parsed.kind === "text" && parsed.archive.length === 0) {
+    archiveBytes = await readEpubFile(file)
+    parsed = { ...parsed, archive: archiveBytes }
+  }
   checkAbort()
   await yieldToUi()
 
-  const total = parsed.pages.length
   const device = getDevice(settings.deviceId)
   const rtl = resolveReadingDirection(settings.readingDirection, parsed)
+
+  if (parsed.kind === "text") {
+    const chapters = parsed.chapterCount
+    onProgress({
+      phase: "processing",
+      current: 0,
+      total: chapters,
+      message: "正在排版文字、样式与图片…",
+    })
+    await yieldToUi()
+    const { azw3, chapters: convertedChapters } = convertTextEpubToAzw3(parsed, { rtl })
+    checkAbort()
+    onProgress({
+      phase: "assembling",
+      current: chapters,
+      total: chapters,
+      message: "正在封装可重排 AZW3…",
+    })
+    await yieldToUi()
+    const blob = new Blob([azw3 as unknown as BlobPart], {
+      type: "application/vnd.amazon.ebook",
+    })
+    const filename = outputFilename(parsed.title)
+    onProgress({ phase: "done", current: chapters, total: chapters, message: "转换完成" })
+    return {
+      kind: "text",
+      blob,
+      filename,
+      pages: convertedChapters,
+      size: blob.size,
+      croppedPages: 0,
+      averageCrop: 0,
+      elapsedMs: performance.now() - started,
+      rtl,
+      title: parsed.title,
+      deviceWidth: device.width,
+      deviceHeight: device.height,
+      fit: settings.fit,
+      metadata: { author: parsed.author },
+    }
+  }
+
+  const total = parsed.pages.length
   const pageData: { data: Uint8Array; width: number; height: number }[] = []
   let croppedPages = 0
   let cropFractionSum = 0
@@ -103,7 +153,7 @@ export async function convertEpub(
   let completed = 0
 
   let coverBytes: Uint8Array | undefined
-  if (parsed.cover.zipName !== parsed.pages[0].zipName) {
+  if (parsed.cover && parsed.cover.zipName !== parsed.pages[0].zipName) {
     try {
       coverBytes = extractImages(parsed.archive, [parsed.cover.zipName])[0]
     } catch {
@@ -202,6 +252,7 @@ export async function convertEpub(
   onProgress({ phase: "done", current: total, total, message: "转换完成" })
 
   return {
+    kind: "comic",
     blob,
     filename,
     pages: total,

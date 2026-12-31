@@ -7,3 +7,4 @@ dev-dist/
 .DS_Store
 *.log
 test-output.azw3
+test-text.azw3
