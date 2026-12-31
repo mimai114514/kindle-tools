@@ -11,11 +11,13 @@ const image = new Uint8Array(readFileSync(resolve(here, "fixtures/page0.jpg")))
 const cover = new Uint8Array(readFileSync(resolve(here, "fixtures/page1.jpg")))
 
 const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
-<html xmlns="http://www.w3.org/1999/xhtml"><head><title>第一章</title>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>第一章</title>
 <link rel="stylesheet" href="style.css" type="text/css"/>
 <style>p { line-height: 1.5 }</style></head>
 <body><h1 id="top">第一章 开始</h1>
-<p>这是一段<strong>中文测试</strong>文字，用来验证可重排 AZW3。</p>
+<p>这是一段<strong>中文测试</strong>文字，用来验证可重排 AZW3。<sup><a epub:type="noteref" href="#fn1">[1]</a></sup></p>
+<aside epub:type="footnote" id="fn1">这是脚注内容。</aside>
+<p>后续正文不应该被脚注打断。</p>
 <p><img src="../images/pic.jpg" alt="插图"/></p>
 <p><a href="ch2.xhtml#sec2">跳到第二章</a></p>
 </body></html>`

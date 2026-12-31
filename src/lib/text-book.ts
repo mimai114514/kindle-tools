@@ -539,7 +539,7 @@ export function convertTextEpubToAzw3(
     return out
   }
 
-  const processBody = (body: string, docPath: string): string => {
+  const rewriteBodyMarkup = (body: string, docPath: string): string => {
     let out = body
       .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
       .replace(/<script\b[^>]*\/>/gi, "")
@@ -573,6 +573,64 @@ export function convertTextEpubToAzw3(
       return `style=${quote}${rewritten}${quote}`
     })
     return out
+  }
+
+  const processBody = (body: string, docPath: string): string => {
+    const footnotes: { raw: string; id: string }[] = []
+    let out = body.replace(/<aside\b[^>]*>[\s\S]*?<\/aside>/gi, (match) => {
+      const openEnd = match.indexOf(">")
+      if (openEnd < 0) return match
+      const openTag = match.slice(0, openEnd + 1)
+      const type = (getTagAttribute(openTag, "epub:type") || getTagAttribute(openTag, "role") || "").toLowerCase()
+      if (!/(?:footnote|endnote|rearnote|doc-footnote)/.test(type)) return match
+      const rawId = getTagAttribute(openTag, "id")
+      footnotes.push({ raw: match, id: rawId ? decodeEntities(rawId) : "" })
+      return ""
+    })
+    if (footnotes.length === 0) return rewriteBodyMarkup(out, docPath)
+
+    let fnCounter = 0
+    for (const footnote of footnotes) {
+      if (!footnote.id) footnote.id = `kt-fn-${++fnCounter}`
+    }
+    const footnoteIds = new Map(footnotes.map((footnote) => [footnote.id, footnote]))
+
+    const backlinks = new Map<string, string>()
+    let refCounter = 0
+    out = out.replace(/<a\b[^>]*>/gi, (tag) => {
+      const type = (getTagAttribute(tag, "epub:type") || getTagAttribute(tag, "role") || "").toLowerCase()
+      if (!/(?:noteref|doc-noteref)/.test(type)) return tag
+      const href = getTagAttribute(tag, "href")
+      if (!href) return tag
+      const value = decodeEntities(href).trim()
+      if (!value.startsWith("#")) return tag
+      const targetId = safeDecode(value.slice(1))
+      if (!footnoteIds.has(targetId) || backlinks.has(targetId)) return tag
+      let refId = getTagAttribute(tag, "id")
+      if (!refId) {
+        refId = `kt-fnref-${++refCounter}`
+        tag = tag.replace(/>$/, ` id="${refId}">`)
+      }
+      backlinks.set(targetId, refId)
+      return tag
+    })
+
+    const main = rewriteBodyMarkup(out, docPath)
+    const notes = footnotes
+      .map((footnote) => {
+        const openEnd = footnote.raw.indexOf(">")
+        const inner = footnote.raw
+          .slice(openEnd + 1)
+          .replace(/<\/aside>\s*$/i, "")
+        const refId = backlinks.get(footnote.id)
+        const backlink = refId
+          ? ` <a class="kt-fn-back" href="#${refId}">↩</a>`
+          : ""
+        const note = `<div class="kt-footnote" epub:type="footnote" id="${footnote.id}" style="display:block;margin:0.5em 0;">${inner}${backlink}</div>`
+        return rewriteBodyMarkup(note, docPath)
+      })
+      .join("\n")
+    return `${main}\n<hr style="margin:1.5em 0 0.5em;border:0;border-top:1px solid #999;"/>\n<div class="kt-footnotes" style="font-size:0.85em;line-height:1.45;">\n${notes}\n</div>`
   }
 
   const states: ProcessedChapterState[] = []
