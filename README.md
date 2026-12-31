@@ -1,15 +1,15 @@
-# Kindle Tools · 漫画转换与传书
+# Kindle Tools · EPUB 转换与传书
 
-为 Kindle 准备的工具站：<https://kindle-tools.spaceofinfinity.top>
+为 Kindle 准备的电子书工具站：<https://kindle-tools.spaceofinfinity.top>
 
 - `/`：工具导航
-- `/convert`：漫画 EPUB → AZW3（自动裁白边、固定版式、按设备适配、端侧转换）
+- `/convert`：EPUB → AZW3（漫画固定版式 / 文字书可重排，端侧转换）
 - `/push`：传书发送端（手机 / 电脑输入取件码，分片上传）
 - `/pull`：传书接收端（Kindle 浏览器极简页面，显示取件码并下载）
 
-## 漫画转换 `/convert`
+## 电子书转换 `/convert`
 
-- **EPUB → AZW3**：解析 EPUB spine 顺序提取页面图片，重新封装为独立 KF8 固定版式文件。
+- **EPUB → AZW3**：自动识别漫画与文字书。漫画解析 spine 顺序提取页面图片并封装独立 KF8 固定版式文件；文字书解析章节、CSS、插图与 EPUB3 nav / EPUB2 NCX 目录，输出可重排 KF8。
 - **原生固定版式**：写入 `EXTH 122/123/124/126/127/128/132`、逐页 viewport 与零边距 CSS，不经过 Calibre。
 - **自动裁白边**：逐页检测内容边界，阈值可调，第一页实时预览。
 - **按设备分辨率适配**：Paperwhite 1/2、Paperwhite 3/4、Paperwhite 5/6、Oasis、Scribe 等预设；支持拉伸填满、裁剪填满、等比留边、保持原始比例且不额外填充。
@@ -40,6 +40,7 @@ npm run dev                  # 前端 http://localhost:5173（/pull 与 /api 需
 npm run build
 npx wrangler dev             # 完整 Worker + DO + 静态资源
 npm run test:azw3            # 生成 test-output.azw3，可用 calibre/KindleUnpack 验证
+npm run test:text            # 生成可重排文字版 test-text.azw3
 ```
 
 `wrangler.toml` 配置了 Workers Static Assets（`run_worker_first = ["/api/*", "/pull", "/pull/*"]`）与 `TransferRoom` Durable Object（SQLite migration）。
@@ -55,12 +56,18 @@ npx wrangler deploy
 
 ## 实现说明
 
-- `src/components/converter.tsx`：转换工作台，三栏文件 / 设置 / 预览输出。
+- `src/components/converter.tsx`：转换工作台，三栏文件 / 设置 / 预览输出，支持漫画与文字书。
 - `src/components/push-tool.tsx`：传书发送端 UI 与分片上传、重试、取消、清理。
 - `src/components/home.tsx`：根路径工具导航。
 - `src/lib/image.ts`、`worker-pool.ts`、`image.worker.ts`：Canvas/OffscreenCanvas 图像处理与 Worker 线程池。
-- `src/lib/azw3.ts`：纯 TypeScript KF8 固定版式写入器（PalmDB、PalmDOC、EXTH、FDST/FLIS/FCIS、SKEL/FRAG/NCX、CNCX、TBS）。
+- `src/lib/azw3.ts`：漫画用固定版式 KF8 写入器（PalmDB、PalmDOC、EXTH、FDST/FLIS/FCIS、SKEL/FRAG/NCX、CNCX、TBS）。
+- `src/lib/azw3-text.ts` / `text-book.ts`：文字书用可重排 KF8 写入器与资源改写（章节、CSS flow、图片、层级 NCX 与章节内链）。
 - `worker/index.js`：Worker 路由、`/pull` 极简 HTML 页面、`TransferRoom` Durable Object 中转与清理。
+
+## 限制
+
+- 仅支持无 DRM 的 EPUB；支持图像页漫画与可重排文字书。
+- Kindle 浏览器对文件格式支持有限，建议传输 MOBI / AZW3 / TXT；EPUB 可先在 `/convert` 转换。
 
 ## License
 
