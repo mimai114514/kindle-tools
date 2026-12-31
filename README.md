@@ -27,7 +27,8 @@
 - 存储使用 Cloudflare Durable Objects（SQLite，免费套餐可用，无需 R2）：
   - 每个取件码对应一个 DO，SQLite 分片存储，单 BLOB 4 MiB（低于 8 MiB 行限制）
   - 单文件最大 512 MB，单次会话约 900 MB，单会话最多 50 个文件
-  - 下载时按分片流式返回，并通过 `FixedLengthStream` 保留 `Content-Length`（避免 chunked 编码导致旧浏览器 / Kindle 无法下载）；`Content-Type` 按格式映射（AZW3 为 `application/x-mobi8-ebook`，MOBI/AZW 为 `application/x-mobipocket-ebook` 等），并附带 ASCII 回退文件名
+  - 下载时按分片流式返回，并通过 `FixedLengthStream` 保留 `Content-Length`（避免 chunked 编码导致旧浏览器 / Kindle 无法下载）；`Content-Type` 按格式映射（AZW3 为 `application/x-mobi8-ebook`，MOBI/AZW 为 `application/x-mobipocket-ebook` 等）；`Content-Disposition` 仅使用 ASCII 文件名，支持 `Accept-Ranges` / 单区间 `Range` 206
+- `/pull` 下载按钮附带极简 ES5 轮询脚本：显示下载状态与进度条，若浏览器未发起下载会提示重试；脚本不可用时仍保留原生下载链接
 - 下载完成后文件先从列表隐藏，保留 5 分钟重试窗口后由 alarm 删除；避免旧浏览器探测/重试时命中 404
   - 过期清理使用 Durable Object alarm
   - 上传请求体远小于 Cloudflare 100 MB 上限，大文件通过多片请求传输

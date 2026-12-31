@@ -33,6 +33,17 @@ function htmlResponse(html, status = 200) {
   })
 }
 
+function textResponse(data, status = 200) {
+  return new Response(String(data), {
+    status,
+    headers: {
+      "content-type": "text/plain; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+    },
+  })
+}
+
 function randomCode() {
   const buf = new Uint32Array(1)
   crypto.getRandomValues(buf)
@@ -87,18 +98,37 @@ function contentTypeFor(name) {
 
 function downloadHeaders(file) {
   const ascii = safeAsciiFilename(file.name, file.id)
-  const encoded = encodeURIComponent(String(file.name || ascii)).replace(
-    /['()*]/g,
-    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
-  )
   const headers = new Headers()
   headers.set("content-type", contentTypeFor(file.name))
-  headers.set("content-length", String(file.size))
-  headers.set("x-file-size", String(file.size))
-  headers.set("content-disposition", `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`)
+  headers.set("content-disposition", `attachment; filename="${ascii}"`)
+  headers.set("accept-ranges", "bytes")
   headers.set("cache-control", "no-store")
   headers.set("x-content-type-options", "nosniff")
   return headers
+}
+
+function parseRange(header, size) {
+  if (!header) return null
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim())
+  if (!match) return null
+  if (match[1] === "" && match[2] === "") return "invalid"
+  let start
+  let end
+  if (match[1] === "") {
+    const suffix = Number(match[2])
+    if (!Number.isFinite(suffix) || suffix <= 0) return "invalid"
+    start = Math.max(0, size - suffix)
+    end = size - 1
+  } else {
+    start = Number(match[1])
+    end = match[2] === "" ? size - 1 : Number(match[2])
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start >= size) {
+      return "invalid"
+    }
+    end = Math.min(end, size - 1)
+    if (end < start) return "invalid"
+  }
+  return { start, end }
 }
 
 export class TransferRoom extends DurableObject {
@@ -106,6 +136,7 @@ export class TransferRoom extends DurableObject {
     super(ctx, env)
     this.ctx = ctx
     this.sql = ctx.storage.sql
+    this.downloadProgress = new Map()
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     )
@@ -150,6 +181,7 @@ export class TransferRoom extends DurableObject {
   }
 
   clearData() {
+    this.downloadProgress.clear()
     this.sql.exec("DELETE FROM chunks")
     this.sql.exec("DELETE FROM files")
     this.sql.exec("DELETE FROM meta")
@@ -225,6 +257,7 @@ export class TransferRoom extends DurableObject {
       .toArray()
     for (const row of stale) {
       const id = String(row.id)
+      this.downloadProgress.delete(id)
       this.sql.exec("DELETE FROM chunks WHERE file_id = ?", id)
       this.sql.exec("DELETE FROM files WHERE id = ?", id)
     }
@@ -329,6 +362,7 @@ export class TransferRoom extends DurableObject {
 
         if (parts.length === 2 && method === "DELETE") {
           if (!this.requireSession()) return json({ error: "expired" }, 404)
+          this.downloadProgress.delete(fileId)
           this.sql.exec("DELETE FROM chunks WHERE file_id = ?", fileId)
           this.sql.exec("DELETE FROM files WHERE id = ?", fileId)
           return json({ ok: true })
@@ -394,21 +428,75 @@ export class TransferRoom extends DurableObject {
           return json({ ok: true })
         }
 
+        if (parts.length === 3 && parts[2] === "progress" && method === "GET") {
+          if (!this.requireSession()) return textResponse("0 0 3")
+          const active = this.downloadProgress.get(fileId)
+          if (active) {
+            return textResponse(`${active.sent} ${active.total} ${active.done ? 2 : 1}`)
+          }
+          const file = this.getFile(fileId)
+          if (!file) return textResponse("0 0 3")
+          if (Boolean(file.downloaded_at)) {
+            return textResponse(`${file.size} ${file.size} 2`)
+          }
+          return textResponse(`0 ${file.size} 0`)
+        }
+
         if (parts.length === 3 && parts[2] === "download" && (method === "GET" || method === "HEAD")) {
           if (!this.requireSession()) return json({ error: "expired" }, 404)
           const file = this.getFile(fileId)
           if (!file || !Boolean(file.complete)) return json({ error: "not_found" }, 404)
+
+          const size = Number(file.size)
+          const chunkSize = Number(file.chunk_size)
+          const chunkCount = Number(file.chunk_count)
+          const rangeHeader = request.headers.get("range")
+          const parsedRange = parseRange(rangeHeader, size)
+          if (parsedRange === "invalid") {
+            return new Response(null, {
+              status: 416,
+              headers: {
+                "content-range": `bytes */${size}`,
+                "accept-ranges": "bytes",
+                "cache-control": "no-store",
+              },
+            })
+          }
+          let start = 0
+          let end = size - 1
+          let partial = false
+          if (parsedRange) {
+            start = parsedRange.start
+            end = parsedRange.end
+            partial = true
+          }
+          const totalLength = end - start + 1
+          const fullDownload = !partial || (start === 0 && end === size - 1)
+
           const headers = downloadHeaders({
             id: String(file.id),
             name: String(file.name),
-            size: Number(file.size),
+            size,
           })
-          if (method === "HEAD") return new Response(null, { status: 200, headers })
+          headers.set("content-length", String(totalLength))
+          headers.set("x-file-size", String(totalLength))
+          if (partial) {
+            headers.set("content-range", `bytes ${start}-${end}/${size}`)
+          }
+          const status = partial ? 206 : 200
+          if (method === "HEAD") return new Response(null, { status, headers })
 
-          const chunkCount = Number(file.chunk_count)
-          let next = 0
+          const progress = fullDownload
+            ? { sent: 0, total: totalLength, done: false }
+            : null
+          if (progress) this.downloadProgress.set(fileId, progress)
           let marked = false
           const markDownloaded = () => {
+            if (!fullDownload) return
+            if (progress) {
+              progress.done = true
+              progress.sent = progress.total
+            }
             if (marked) return
             marked = true
             try {
@@ -424,34 +512,61 @@ export class TransferRoom extends DurableObject {
               // best effort; the session alarm still expires everything
             }
           }
+
+          let remaining = totalLength
+          let chunkIndex = Math.floor(start / chunkSize)
+          let chunkData = null
+          let chunkOffset = 0
+          let chunkStartGlobal = 0
+          const SLICE = 128 * 1024
+
           const stream = new ReadableStream({
             pull: (controller) => {
-              if (next >= chunkCount) {
+              if (remaining <= 0) {
                 markDownloaded()
                 controller.close()
                 return
               }
-              const row = this.sql
-                .exec(
-                  "SELECT data FROM chunks WHERE file_id = ? AND idx = ?",
-                  fileId,
-                  next,
-                )
-                .toArray()[0]
-              if (!row) {
-                controller.error(new Error("Missing chunk"))
+              if (!chunkData) {
+                if (chunkIndex >= chunkCount) {
+                  controller.error(new Error("Missing chunk"))
+                  return
+                }
+                const row = this.sql
+                  .exec(
+                    "SELECT data FROM chunks WHERE file_id = ? AND idx = ?",
+                    fileId,
+                    chunkIndex,
+                  )
+                  .toArray()[0]
+                if (!row) {
+                  controller.error(new Error("Missing chunk"))
+                  return
+                }
+                chunkData = toBytes(row.data)
+                chunkStartGlobal = chunkIndex * chunkSize
+                chunkIndex++
+                chunkOffset = Math.max(0, start - chunkStartGlobal)
+                if (chunkOffset > chunkData.length) chunkOffset = chunkData.length
+              }
+              const take = Math.min(SLICE, remaining, chunkData.length - chunkOffset)
+              if (take <= 0) {
+                chunkData = null
                 return
               }
-              const bytes = toBytes(row.data)
-              next++
-              controller.enqueue(bytes)
-              if (next >= chunkCount) {
+              const piece = chunkData.slice(chunkOffset, chunkOffset + take)
+              chunkOffset += take
+              remaining -= take
+              if (chunkOffset >= chunkData.length) chunkData = null
+              if (progress) progress.sent += take
+              controller.enqueue(piece)
+              if (remaining <= 0) {
                 markDownloaded()
                 controller.close()
               }
             },
           })
-          return new Response(stream, { status: 200, headers })
+          return new Response(stream, { status, headers })
         }
       }
 
@@ -488,7 +603,7 @@ function formatSize(bytes) {
   return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
-function htmlDocument(title, body, refresh) {
+function htmlDocument(title, body, refresh, script = "") {
   const refreshTag = refresh
     ? `<meta http-equiv="refresh" content="${refresh.seconds};url=${escapeHtml(refresh.url)}">`
     : ""
@@ -513,10 +628,60 @@ h1{font-size:21px;margin:0 0 4px}
 .btn{display:block;background:#000;color:#fff;text-align:center;padding:13px 12px;text-decoration:none;font-size:17px;font-weight:bold;margin-top:10px}
 .refresh{display:inline-block;margin:10px 0 4px;color:#000;text-decoration:underline;font-size:14px}
 .small{font-size:12px;color:#555;margin-top:16px;line-height:1.6}
+.bar{display:none;height:10px;border:1px solid #000;margin-top:8px;background:#fff}
+.fill{display:block;height:100%;width:0;background:#000}
+.status{font-size:13px;color:#333;margin-top:6px;min-height:20px}
 </style>
 </head>
-<body><div class="wrap">${body}</div></body>
+<body><div class="wrap">${body}</div>${script ? `<script>${script}</script>` : ""}</body>
 </html>`
+}
+
+function progressScript(code) {
+  return `var __timers={};
+function __fmt(n){n=Number(n)||0;if(n<1024)return n+" B";if(n<1048576)return (n/1024).toFixed(1)+" KB";if(n<1073741824)return (n/1048576).toFixed(1)+" MB";return (n/1073741824).toFixed(2)+" GB";}
+function startDownload(id,total){
+  try{
+    var st=document.getElementById("st-"+id);
+    if(st)st.innerHTML="正在启动下载…";
+    var bar=document.getElementById("bar-"+id);
+    if(bar)bar.style.display="block";
+    if(!window.XMLHttpRequest)return true;
+    if(__timers[id])clearInterval(__timers[id]);
+    var started=(new Date()).getTime();
+    __timers[id]=setInterval(function(){
+      try{
+        var xhr=new XMLHttpRequest();
+        xhr.open("GET","/api/pull/${code}/files/"+id+"/progress?t="+((new Date()).getTime()),true);
+        xhr.onreadystatechange=function(){
+          if(xhr.readyState!==4)return;
+          if(xhr.status!==200)return;
+          var p=(xhr.responseText||"").split(" ");
+          var sent=parseInt(p[0],10)||0;
+          var tot=parseInt(p[1],10)||total||0;
+          var state=parseInt(p[2],10)||0;
+          var pct=tot>0?Math.min(100,Math.round(sent*100/tot)):0;
+          var fill=document.getElementById("fill-"+id);
+          if(fill)fill.style.width=pct+"%";
+          var st=document.getElementById("st-"+id);
+          if(state===2){
+            if(st)st.innerHTML="下载完成（"+pct+"%）。若 Kindle 未保存文件，请再点一次下载按钮或刷新重试。";
+            clearInterval(__timers[id]);__timers[id]=null;
+          }else if(state===1||sent>0){
+            if(st)st.innerHTML="正在下载 "+pct+"% · "+__fmt(sent)+" / "+__fmt(tot);
+          }else if(state===3){
+            if(st)st.innerHTML="文件已过期或已被删除，请刷新页面。";
+            clearInterval(__timers[id]);__timers[id]=null;
+          }else{
+            if(st)st.innerHTML=((new Date()).getTime()-started>3500)?"浏览器还没有开始下载：请再点一次按钮，或刷新页面重试。":"正在启动下载…";
+          }
+        };
+        xhr.send(null);
+      }catch(e){}
+    },700);
+  }catch(e){}
+  return true;
+}`
 }
 
 function renderPullPage(code, state) {
@@ -527,13 +692,17 @@ function renderPullPage(code, state) {
 
   if (ready.length > 0) {
     const items = ready
-      .map(
-        (file) => `<div class="box">
+      .map((file) => {
+        const id = escapeHtml(file.id)
+        const size = Number(file.size) || 0
+        return `<div class="box">
   <div class="fname">${escapeHtml(file.name)}</div>
-  <div class="meta">${escapeHtml(formatSize(file.size))}</div>
-  <a class="btn" href="/api/pull/${code}/files/${escapeHtml(file.id)}">下载到 Kindle / Download</a>
-</div>`,
-      )
+  <div class="meta">${escapeHtml(formatSize(size))}</div>
+  <a class="btn" href="/api/pull/${code}/files/${id}" onclick="return startDownload('${id}', ${size})">下载到 Kindle / Download</a>
+  <div class="bar" id="bar-${id}"><div class="fill" id="fill-${id}"></div></div>
+  <div class="status" id="st-${id}">点击上方按钮开始下载</div>
+</div>`
+      })
       .join("\n")
     const more =
       uploading.length > 0
@@ -543,12 +712,13 @@ function renderPullPage(code, state) {
       `Kindle 接收 · ${code}`,
       `<div class="top">KINDLE TOOLS / PULL</div>
 <h1>可下载文件</h1>
-<p class="hint">取件码 ${spacedCode} · 下载完成后文件会自动从服务器删除。</p>
+<p class="hint">取件码 ${spacedCode} · 点击下载后下方会显示进度；下载完成后文件会自动从服务器删除。</p>
 ${items}
 ${more}
 <a class="refresh" href="/pull?code=${code}">刷新列表 / Refresh</a>
 <p class="small">Kindle 浏览器支持 MOBI / AZW3 / TXT 等格式；EPUB 请先在 /convert 转换。下载完成后文件位于 Kindle 的 documents 文件夹。</p>`,
       null,
+      progressScript(code),
     )
   }
 
@@ -686,6 +856,12 @@ async function handleApi(request, env, url, ctx) {
     request.method === "DELETE"
   ) {
     return forwardToRoom(env, match[1], `/files/${match[2]}`, request, url)
+  }
+  if (
+    (match = path.match(/^\/api\/pull\/(\d{6})\/files\/([a-z0-9]{6,32})\/progress$/)) &&
+    request.method === "GET"
+  ) {
+    return forwardToRoom(env, match[1], `/files/${match[2]}/progress`, request, url)
   }
   if (
     (match = path.match(/^\/api\/pull\/(\d{6})\/files\/([a-z0-9]{6,32})$/)) &&
