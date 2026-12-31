@@ -6,6 +6,7 @@ const MAX_SESSION_BYTES = 900 * 1024 * 1024
 const MAX_FILES = 50
 const MAX_CHUNKS = Math.ceil(MAX_FILE_SIZE / CHUNK_SIZE)
 const SESSION_TTL_MS = 60 * 60 * 1000
+const DOWNLOAD_GRACE_MS = 5 * 60 * 1000
 const CODE_RE = /^\d{6}$/
 const FILE_ID_RE = /^[a-z0-9]{6,32}$/
 
@@ -93,6 +94,7 @@ function downloadHeaders(file) {
   const headers = new Headers()
   headers.set("content-type", contentTypeFor(file.name))
   headers.set("content-length", String(file.size))
+  headers.set("x-file-size", String(file.size))
   headers.set("content-disposition", `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`)
   headers.set("cache-control", "no-store")
   headers.set("x-content-type-options", "nosniff")
@@ -117,6 +119,11 @@ export class TransferRoom extends DurableObject {
       complete INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL
     )`)
+    try {
+      this.sql.exec("ALTER TABLE files ADD COLUMN downloaded_at INTEGER")
+    } catch {
+      // column already exists
+    }
     this.sql.exec(`CREATE TABLE IF NOT EXISTS chunks (
       file_id TEXT NOT NULL,
       idx INTEGER NOT NULL,
@@ -163,10 +170,30 @@ export class TransferRoom extends DurableObject {
     return this.sessionState() === "active"
   }
 
+  async scheduleNextAlarm() {
+    const code = this.getMeta("code")
+    if (!code) return
+    const now = this.now()
+    let next = null
+    const expires = Number(this.getMeta("expires_at") || 0)
+    if (expires > 0) next = expires
+    const row = this.sql
+      .exec("SELECT MIN(downloaded_at) AS m FROM files WHERE downloaded_at IS NOT NULL")
+      .toArray()[0]
+    if (row && row.m !== null && row.m !== undefined) {
+      const purgeAt = Number(row.m) + DOWNLOAD_GRACE_MS
+      if (next === null || purgeAt < next) next = purgeAt
+    }
+    if (next !== null) {
+      if (next <= now) next = now + 1
+      await this.ctx.storage.setAlarm(next)
+    }
+  }
+
   async touchExpiry() {
     const expires = this.now() + SESSION_TTL_MS
     this.setMeta("expires_at", String(expires))
-    await this.ctx.storage.setAlarm(expires)
+    await this.scheduleNextAlarm()
     return expires
   }
 
@@ -183,12 +210,25 @@ export class TransferRoom extends DurableObject {
   async alarm() {
     const code = this.getMeta("code")
     if (!code) return
+    const now = this.now()
     const expires = Number(this.getMeta("expires_at") || 0)
-    if (expires > this.now()) {
-      await this.ctx.storage.setAlarm(expires)
+    if (expires <= now) {
+      this.clearData()
       return
     }
-    this.clearData()
+    const cutoff = now - DOWNLOAD_GRACE_MS
+    const stale = this.sql
+      .exec(
+        "SELECT id FROM files WHERE downloaded_at IS NOT NULL AND downloaded_at <= ?",
+        cutoff,
+      )
+      .toArray()
+    for (const row of stale) {
+      const id = String(row.id)
+      this.sql.exec("DELETE FROM chunks WHERE file_id = ?", id)
+      this.sql.exec("DELETE FROM files WHERE id = ?", id)
+    }
+    await this.scheduleNextAlarm()
   }
 
   async fetch(request) {
@@ -220,7 +260,7 @@ export class TransferRoom extends DurableObject {
         const rows = this.sql
           .exec(`SELECT f.id, f.name, f.size, f.mime, f.chunk_size, f.chunk_count, f.complete, f.created_at,
                  (SELECT COUNT(*) FROM chunks c WHERE c.file_id = f.id) AS received
-                 FROM files f ORDER BY f.created_at ASC, f.id ASC`)
+                 FROM files f WHERE f.downloaded_at IS NULL ORDER BY f.created_at ASC, f.id ASC`)
           .toArray()
         return json({
           ok: true,
@@ -367,21 +407,27 @@ export class TransferRoom extends DurableObject {
 
           const chunkCount = Number(file.chunk_count)
           let next = 0
-          let closed = false
-          const cleanup = () => {
-            if (closed) return
-            closed = true
+          let marked = false
+          const markDownloaded = () => {
+            if (marked) return
+            marked = true
             try {
-              this.sql.exec("DELETE FROM chunks WHERE file_id = ?", fileId)
-              this.sql.exec("DELETE FROM files WHERE id = ?", fileId)
+              if (!Boolean(file.downloaded_at)) {
+                this.sql.exec(
+                  "UPDATE files SET downloaded_at = ? WHERE id = ? AND downloaded_at IS NULL",
+                  this.now(),
+                  fileId,
+                )
+              }
+              this.ctx.waitUntil(this.scheduleNextAlarm().catch(() => undefined))
             } catch {
-              // best effort cleanup
+              // best effort; the session alarm still expires everything
             }
           }
           const stream = new ReadableStream({
             pull: (controller) => {
               if (next >= chunkCount) {
-                cleanup()
+                markDownloaded()
                 controller.close()
                 return
               }
@@ -393,7 +439,6 @@ export class TransferRoom extends DurableObject {
                 )
                 .toArray()[0]
               if (!row) {
-                cleanup()
                 controller.error(new Error("Missing chunk"))
                 return
               }
@@ -401,11 +446,10 @@ export class TransferRoom extends DurableObject {
               next++
               controller.enqueue(bytes)
               if (next >= chunkCount) {
-                cleanup()
+                markDownloaded()
                 controller.close()
               }
             },
-            cancel: () => cleanup(),
           })
           return new Response(stream, { status: 200, headers })
         }
@@ -589,7 +633,33 @@ async function forwardToRoom(env, code, roomPath, request, originalUrl) {
   return stub.fetch(new Request(target.toString(), request))
 }
 
-async function handleApi(request, env, url) {
+async function forwardDownload(env, ctx, code, roomPath, request, originalUrl) {
+  const doRes = await forwardToRoom(env, code, roomPath, request, originalUrl)
+  if (!doRes.ok) return doRes
+  const headers = new Headers(doRes.headers)
+  const size = Number(headers.get("x-file-size"))
+  headers.delete("x-file-size")
+  headers.delete("content-length")
+  headers.delete("transfer-encoding")
+
+  if (request.method === "HEAD") {
+    if (Number.isFinite(size) && size >= 0) headers.set("content-length", String(size))
+    return new Response(null, { status: doRes.status, headers })
+  }
+  if (!doRes.body || !Number.isFinite(size) || size < 0) {
+    return new Response(doRes.body, { status: doRes.status, headers })
+  }
+
+  // A plain ReadableStream is sent with chunked encoding and no Content-Length,
+  // which breaks downloads in older browsers and Kindle's browser. Wrapping the
+  // body in a FixedLengthStream makes the runtime emit Content-Length.
+  const { readable, writable } = new FixedLengthStream(size)
+  const pump = doRes.body.pipeTo(writable).catch(() => undefined)
+  ctx.waitUntil(pump)
+  return new Response(readable, { status: doRes.status, headers })
+}
+
+async function handleApi(request, env, url, ctx) {
   const path = url.pathname
   let match
 
@@ -621,14 +691,14 @@ async function handleApi(request, env, url) {
     (match = path.match(/^\/api\/pull\/(\d{6})\/files\/([a-z0-9]{6,32})$/)) &&
     (request.method === "GET" || request.method === "HEAD")
   ) {
-    return forwardToRoom(env, match[1], `/files/${match[2]}/download`, request, url)
+    return forwardDownload(env, ctx, match[1], `/files/${match[2]}/download`, request, url)
   }
 
   return json({ error: "not_found" }, 404)
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url)
     const pathname = url.pathname
     try {
@@ -636,7 +706,7 @@ export default {
         return await handlePull(request, env, url)
       }
       if (pathname.startsWith("/api/")) {
-        return await handleApi(request, env, url)
+        return await handleApi(request, env, url, ctx)
       }
     } catch (error) {
       console.error("Worker error", error)
